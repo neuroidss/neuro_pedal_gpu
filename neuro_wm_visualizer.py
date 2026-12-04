@@ -1,102 +1,221 @@
 #!/usr/bin/env python3
 """
 ===================================================================================
-neuro_wm_visualizer.py — Zero-Copy CUDA-IPC Working Memory Visualizer (OBS/Projector)
+neuro_wm_visualizer.py — 100% GPU GLSL + 19.7 KB Zero-Copy CUDA->OpenGL Visualizer
 ===================================================================================
-- ZERO AUDIO INTERFERENCE: Runs in a separate process on a low-priority CUDA stream
-  (priority=0), reading M_word[4, 8, 120] from HardwareVRAMBus via zero-copy CUDA-IPC.
-- 100% GPU TENSOR SHADER: Precomputes 120 dipole distance fields and 120 spectral rays
-  in VRAM at startup; renders the entire 1280x720 RGB frame via torch.einsum in <0.7 ms.
-- VISUALIZES EXACTLY WHAT YOU HEAR:
-  1) 16-Electrode Ring & 120-Dipole Web colored by 120-D Temporality (Past Cyan <-> Future Gold).
-  2) Curved JEPA Trajectory Arc: Past (z_past) -> Present (z_now, bent by Sagitta!) -> Future (z_fut, Chord!).
-  3) 120-Mode Polar Acoustic Spectrum (50..6400 Hz) & Cymatic Cortical Wavefield.
-  4) HUD (toggle with 'H'): 32-step x 120-dipole Bar Matrix M[4x8x120], 120-D Chord/Sagitta/Temp
-     strips, and 4x4 Word Gram Matrix K[4x4].
-- HOTKEYS: [F / F11] Fullscreen Projector | [H] Toggle HUD | [1/2/3] Palette | [Q/Esc] Quit
+STRICT ZERO-CPU, 100% BRAIN-DRIVEN & ZERO AUDIO-INTERFERENCE ARCHITECTURE:
+- ZERO external PRN tags, ZERO .cpu(), ZERO .numpy(), ZERO .item(), ZERO QPainter!
+- CUDA packs only a tiny [42 x 120] float32 texture (19.7 KB) and copies it
+  Device-to-Device into OpenGL GL_R32F via PBO (~1 us CUDA time!).
+- Publishes 1 endogenous frame-flux float (vis_flux -> bus.meta_64[62]) of the
+  brain's own rendered 120-D visual motion (resets to 0.0 on close; 0% audio impact!).
+- 100% GPU GLSL 330 Core Fragment Shader:
+  * Left: 26-mm FreeEEG16-alpha2 (16 electrodes + REF crimson + GND emerald),
+    120-Dipole Web, 120-Ray Polar Crown, JEPA Bezier Arc, Alpha/Beta & FastG Waves.
+  * Right HUD [H]: 32x120 Bar Matrix, 120-D Chord/Sag/Temp, 16x16 Mahalanobis RDM,
+    4x4 Word Gram K, Bottom-Left 10 WM bars, Bottom-Right OUR_AUD / OUR_VIS + 6
+    Region probability bars (Oz, Pz, Cz, FCz, F3/F4, Fpz/AFz).
 ===================================================================================
 """
 
 from __future__ import annotations
 import argparse
+import ctypes
 import math
 import sys
-import time
-import numpy as np
 import torch
 import torch.nn.functional as F
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QImage, QKeyEvent, QPainter
-from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget
+from PyQt6.QtCore import QCoreApplication, Qt, QTimer
+from PyQt6.QtGui import QKeyEvent, QSurfaceFormat, QVector2D
+from PyQt6.QtOpenGL import QOpenGLShader, QOpenGLShaderProgram
+from PyQt6.QtOpenGLWidgets import QOpenGLWidget
+from PyQt6.QtWidgets import QApplication, QMainWindow
 
 from neuro_vram_bus import HardwareVRAMBus
-from neuro_wm_core_universal import G_DELTA_SLOTS, L_THETA_SLOTS, NUM_CHANNELS, NUM_PAIRS
+from neuro_wm_core_universal import (
+    FREEEEG16_COORDS_X,
+    FREEEEG16_COORDS_Y,
+    G_DELTA_SLOTS,
+    L_THETA_SLOTS,
+    NUM_CHANNELS,
+    NUM_PAIRS,
+)
+
+GL_TEXTURE_2D = 0x0DE1
+GL_TEXTURE0 = 0x84C0
+GL_RED = 0x1903
+GL_R32F = 0x822E
+GL_FLOAT = 0x1406
+GL_NEAREST = 0x2600
+GL_TEXTURE_MIN_FILTER = 0x2801
+GL_TEXTURE_MAG_FILTER = 0x2800
+GL_TEXTURE_WRAP_S = 0x2802
+GL_TEXTURE_WRAP_T = 0x2803
+GL_CLAMP_TO_EDGE = 0x812F
+GL_PIXEL_UNPACK_BUFFER = 0x88EC
+GL_STREAM_DRAW = 0x88E0
+GL_TRIANGLE_STRIP = 0x0005
+GL_COLOR_BUFFER_BIT = 0x00004000
+CU_GRAPHICS_REGISTER_FLAGS_WRITE_DISCARD = 2
+
+DATA_W = NUM_PAIRS   # 120 columns
+DATA_H = 42          # 42 rows -> 20,160 bytes (19.7 KB!)
 
 
-class GPUWorkingMemoryShader:
-    """100% GPU Framebuffer Renderer for 120-D Working Memory Embeddings."""
+class _TinyCudaGLBridge:
+    """19.7 KB Device-to-Device CUDA VRAM -> OpenGL GL_R32F Texture Bridge (0 CPU copies)."""
 
-    def __init__(self, width: int = 1280, height: int = 720, device: torch.device | None = None):
-        self.W = int(width)
-        self.H = int(height)
-        self.M_size = min(self.H, int(self.W * 0.58))  # Square viewport for Cortical Mandala
-        self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.palette_mode = 1  # 1: Forest Cyberdelic, 2: DMT Hyperbolic, 3: HSE Scientific
-        self.show_hud = True
+    def __init__(self, ctx):
+        self.nbytes = DATA_W * DATA_H * 4
 
-        # Coordinate grid [-1, +1] for the Mandala viewport [M_size, M_size]
-        S = self.M_size
-        y = torch.linspace(-1.0, 1.0, S, device=self.device)
-        x = torch.linspace(-1.0, 1.0, S, device=self.device)
-        yy, xx = torch.meshgrid(y, x, indexing="ij")
-        rr = torch.sqrt(xx * xx + yy * yy + 1e-8)
-        tt = torch.atan2(yy, xx)  # [-pi, +pi]
-        self.xx, self.yy, self.rr, self.tt = xx, yy, rr, tt
+        self.libgl = ctypes.CDLL("libGL.so.1")
+        self.glGenBuffers = self._gl(ctx, "glGenBuffers", [ctypes.c_int, ctypes.POINTER(ctypes.c_uint)])
+        self.glBindBuffer = self._gl(ctx, "glBindBuffer", [ctypes.c_uint, ctypes.c_uint])
+        self.glBufferData = self._gl(ctx, "glBufferData", [ctypes.c_uint, ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint])
+        self.glDeleteBuffers = self._gl(ctx, "glDeleteBuffers", [ctypes.c_int, ctypes.POINTER(ctypes.c_uint)])
+        self.glGenTextures = self._gl(ctx, "glGenTextures", [ctypes.c_int, ctypes.POINTER(ctypes.c_uint)])
+        self.glBindTexture = self._gl(ctx, "glBindTexture", [ctypes.c_uint, ctypes.c_uint])
+        self.glTexImage2D = self._gl(
+            ctx, "glTexImage2D",
+            [ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+             ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p],
+        )
+        self.glTexSubImage2D = self._gl(
+            ctx, "glTexSubImage2D",
+            [ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+             ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p],
+        )
+        self.glTexParameteri = self._gl(ctx, "glTexParameteri", [ctypes.c_uint, ctypes.c_uint, ctypes.c_int])
+        self.glDeleteTextures = self._gl(ctx, "glDeleteTextures", [ctypes.c_int, ctypes.POINTER(ctypes.c_uint)])
+        self.glActiveTexture = self._gl(ctx, "glActiveTexture", [ctypes.c_uint])
+        self.glGenVertexArrays = self._gl(ctx, "glGenVertexArrays", [ctypes.c_int, ctypes.POINTER(ctypes.c_uint)])
+        self.glBindVertexArray = self._gl(ctx, "glBindVertexArray", [ctypes.c_uint])
+        self.glDeleteVertexArrays = self._gl(ctx, "glDeleteVertexArrays", [ctypes.c_int, ctypes.POINTER(ctypes.c_uint)])
+        self.glViewport = self._gl(ctx, "glViewport", [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int])
+        self.glClearColor = self._gl(ctx, "glClearColor", [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float])
+        self.glClear = self._gl(ctx, "glClear", [ctypes.c_uint])
+        self.glDrawArrays = self._gl(ctx, "glDrawArrays", [ctypes.c_uint, ctypes.c_int, ctypes.c_int])
 
-        # 16 Electrode positions on a ring of radius R_ring = 0.62
-        R_ring = 0.62
-        ang_16 = torch.linspace(0.0, 2.0 * math.pi * (1.0 - 1.0 / NUM_CHANNELS), NUM_CHANNELS, device=self.device)
-        ex = R_ring * torch.cos(ang_16)
-        ey = R_ring * torch.sin(ang_16)
-        self.ex, self.ey = ex, ey
+        self.libcuda = ctypes.CDLL("libcuda.so.1")
+        self.cuGraphicsGLRegisterBuffer = self.libcuda.cuGraphicsGLRegisterBuffer
+        self.cuGraphicsGLRegisterBuffer.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint, ctypes.c_uint]
+        self.cuGraphicsGLRegisterBuffer.restype = ctypes.c_int
 
-        # Precompute 16 electrode glowing node mask [S, S]
-        el_dist2 = (xx[None, :, :] - ex[:, None, None]) ** 2 + (yy[None, :, :] - ey[:, None, None]) ** 2
-        self.electrode_nodes_hw = torch.exp(-el_dist2 * 1800.0).amax(dim=0)
+        self.cuGraphicsMapResources = self.libcuda.cuGraphicsMapResources
+        self.cuGraphicsMapResources.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+        self.cuGraphicsMapResources.restype = ctypes.c_int
 
-        # Precompute all 120 dipole line-segment distance masks [120, S, S] in float16 (fast einsum!)
+        self.cuGraphicsResourceGetMappedPointer = self.libcuda.cuGraphicsResourceGetMappedPointer_v2
+        self.cuGraphicsResourceGetMappedPointer.argtypes = [
+            ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p
+        ]
+        self.cuGraphicsResourceGetMappedPointer.restype = ctypes.c_int
+
+        self.cuMemcpyDtoDAsync = self.libcuda.cuMemcpyDtoDAsync_v2
+        self.cuMemcpyDtoDAsync.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p]
+        self.cuMemcpyDtoDAsync.restype = ctypes.c_int
+
+        self.cuGraphicsUnmapResources = self.libcuda.cuGraphicsUnmapResources
+        self.cuGraphicsUnmapResources.argtypes = [ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+        self.cuGraphicsUnmapResources.restype = ctypes.c_int
+
+        self.cuGraphicsUnregisterResource = self.libcuda.cuGraphicsUnregisterResource
+        self.cuGraphicsUnregisterResource.argtypes = [ctypes.c_void_p]
+        self.cuGraphicsUnregisterResource.restype = ctypes.c_int
+
+        vao = ctypes.c_uint(0)
+        self.glGenVertexArrays(1, ctypes.byref(vao))
+        self.vao_id = vao.value
+
+        pbo = ctypes.c_uint(0)
+        self.glGenBuffers(1, ctypes.byref(pbo))
+        self.pbo_id = pbo.value
+        self.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, self.pbo_id)
+        self.glBufferData(GL_PIXEL_UNPACK_BUFFER, self.nbytes, None, GL_STREAM_DRAW)
+        self.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)
+
+        self.cuda_res = ctypes.c_void_p(0)
+        err = self.cuGraphicsGLRegisterBuffer(
+            ctypes.byref(self.cuda_res), self.pbo_id, CU_GRAPHICS_REGISTER_FLAGS_WRITE_DISCARD
+        )
+        if err != 0:
+            raise RuntimeError(f"cuGraphicsGLRegisterBuffer failed with CUDA error {err}")
+
+        tex = ctypes.c_uint(0)
+        self.glGenTextures(1, ctypes.byref(tex))
+        self.tex_id = tex.value
+        self.glBindTexture(GL_TEXTURE_2D, self.tex_id)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        self.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        self.glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, DATA_W, DATA_H, 0, GL_RED, GL_FLOAT, None)
+        self.glBindTexture(GL_TEXTURE_2D, 0)
+
+        self._dev_ptr = ctypes.c_uint64(0)
+        self._mapped_sz = ctypes.c_size_t(0)
+
+    def _gl(self, ctx, name: str, argtypes, restype=None):
+        addr = ctx.getProcAddress(name.encode("ascii"))
+        fn_addr = int(addr) if addr is not None else 0
+        if fn_addr != 0:
+            return ctypes.CFUNCTYPE(restype, *argtypes)(fn_addr)
+        fn = getattr(self.libgl, name)
+        fn.argtypes = argtypes
+        fn.restype = restype
+        return fn
+
+    def upload_data_vram_to_texture(self, data_42x120_gpu: torch.Tensor, cuda_stream: torch.cuda.Stream):
+        s_handle = ctypes.c_void_p(cuda_stream.cuda_stream)
+        self.cuGraphicsMapResources(1, ctypes.byref(self.cuda_res), s_handle)
+        self.cuGraphicsResourceGetMappedPointer(
+            ctypes.byref(self._dev_ptr), ctypes.byref(self._mapped_sz), self.cuda_res
+        )
+        self.cuMemcpyDtoDAsync(
+            self._dev_ptr, ctypes.c_uint64(data_42x120_gpu.data_ptr()), self.nbytes, s_handle
+        )
+        self.cuGraphicsUnmapResources(1, ctypes.byref(self.cuda_res), s_handle)
+
+        self.glActiveTexture(GL_TEXTURE0)
+        self.glBindTexture(GL_TEXTURE_2D, self.tex_id)
+        self.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, self.pbo_id)
+        self.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, DATA_W, DATA_H, GL_RED, GL_FLOAT, ctypes.c_void_p(0))
+        self.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0)
+
+    def release(self):
+        if self.cuda_res.value:
+            self.cuGraphicsUnregisterResource(self.cuda_res)
+            self.cuda_res = ctypes.c_void_p(0)
+        if self.pbo_id:
+            p = ctypes.c_uint(self.pbo_id)
+            self.glDeleteBuffers(1, ctypes.byref(p))
+            self.pbo_id = 0
+        if self.tex_id:
+            t = ctypes.c_uint(self.tex_id)
+            self.glDeleteTextures(1, ctypes.byref(t))
+            self.tex_id = 0
+        if self.vao_id:
+            v = ctypes.c_uint(self.vao_id)
+            self.glDeleteVertexArrays(1, ctypes.byref(v))
+            self.vao_id = 0
+
+
+class TinyVRAMStatePacker:
+    """Ultra-lightweight GPU packer: <20K ops, 19.7 KB VRAM texture, 100% Brain-Driven, 0 CPU."""
+
+    def __init__(self, device: torch.device | None = None):
+        if not torch.cuda.is_available():
+            raise RuntimeError("Strict GPU-only policy: CUDA GPU is required.")
+        self.device = device or torch.device("cuda:0")
+
+        scale_mm = 0.62 / 10.6
+        ex = torch.tensor(FREEEEG16_COORDS_X, device=self.device, dtype=torch.float32) * scale_mm
+        ey = torch.tensor(FREEEEG16_COORDS_Y, device=self.device, dtype=torch.float32) * scale_mm
         i_idx, j_idx = torch.triu_indices(NUM_CHANNELS, NUM_CHANNELS, offset=1, device=self.device)
-        ax, ay = ex[i_idx][:, None, None], ey[i_idx][:, None, None]  # [120, 1, 1]
-        bx, by = ex[j_idx][:, None, None], ey[j_idx][:, None, None]
-        abx, aby = bx - ax, by - ay
-        ab_len2 = abx * abx + aby * aby + 1e-6
-        px, py = xx[None, :, :] - ax, yy[None, :, :] - ay
-        t_proj = ((px * abx + py * aby) / ab_len2).clamp(0.0, 1.0)
-        dx, dy = px - t_proj * abx, py - t_proj * aby
-        dist2_120 = dx * dx + dy * dy
-        in_disk = (rr < (R_ring + 0.02)).to(torch.float32)[None, :, :]
-        self.dipole_masks_120 = (torch.exp(-dist2_120 * 1100.0) * in_disk).to(torch.float16)
-
-        # Precompute 120 polar spectral rays outside the ring (R in [0.64 .. 0.94]) [120, S, S]
-        ray_angles = torch.linspace(-math.pi, math.pi * (1.0 - 2.0 / NUM_PAIRS), NUM_PAIRS, device=self.device)
-        d_ang = torch.sin(0.5 * (tt[None, :, :] - ray_angles[:, None, None]))
-        ang_mask = torch.exp(-(d_ang * d_ang) * 950.0)
-        rad_norm = ((rr - 0.64) / 0.30).clamp(0.0, 1.5)[None, :, :]
-        self.ray_ang_mask_120 = ang_mask.to(torch.float16)
-        self.rad_norm_hw = rad_norm[0]
-
-        # Precompute 120 cymatic spatial spatial-frequency wave modes inside the ring
-        self.cym_kx = (abx.squeeze() * 14.0).view(NUM_PAIRS, 1, 1)
-        self.cym_ky = (aby.squeeze() * 14.0).view(NUM_PAIRS, 1, 1)
-
-        # Fixed orthonormal 2D projection [2, 120] aligned with the physical dipole chords!
-        dip_dir_x = (bx.squeeze() - ax.squeeze())
-        dip_dir_y = (by.squeeze() - ay.squeeze())
-        p2 = torch.stack([dip_dir_x, dip_dir_y], dim=1)
+        p2 = torch.stack([ex[j_idx] - ex[i_idx], ey[j_idx] - ey[i_idx]], dim=1)
         p2_orth, _ = torch.linalg.qr(p2, mode="reduced")
         self.proj_2x120 = (p2_orth.T * 2.8).contiguous()
 
-        # Smoothed visual state tensors on GPU
         self.vis_M_4x8x120 = torch.zeros(G_DELTA_SLOTS, L_THETA_SLOTS, NUM_PAIRS, device=self.device)
         self.prev_M_32x120 = torch.zeros(32, NUM_PAIRS, device=self.device)
         self.vis_s_120 = torch.ones(NUM_PAIRS, device=self.device) / math.sqrt(float(NUM_PAIRS))
@@ -104,61 +223,51 @@ class GPUWorkingMemoryShader:
         self.vis_sag_120 = torch.zeros(NUM_PAIRS, device=self.device)
         self.vis_temp_120 = torch.zeros(NUM_PAIRS, device=self.device)
         self.vis_K_4x4 = torch.eye(G_DELTA_SLOTS, device=self.device)
-        self.trail_2d = torch.zeros(48, 2, device=self.device)
-        self.trail_ptr = 0
-        self.active_step_32 = 0
-        self.phase_clock = 0.0
+        self.vis_rdm_16x16 = torch.zeros(16, 16, device=self.device)
+        self.vis_meta_64 = torch.zeros(64, device=self.device)
+        self.vis_wave_beta = torch.zeros(2, device=self.device)
+        self.vis_wave_fastg = torch.zeros(2, device=self.device)
+        self.trail_32x2 = torch.zeros(32, 2, device=self.device)
+        self.active_step_gpu = torch.zeros((), dtype=torch.long, device=self.device)
+        self.phase_clock_gpu = torch.zeros((), dtype=torch.float32, device=self.device)
+        self.d_idx_120 = torch.arange(NUM_PAIRS, device=self.device, dtype=torch.float32)
 
-        # Pre-allocated output framebuffer [H, W, 3] uint8 on GPU & pinned CPU mirror
-        self.frame_gpu = torch.zeros((self.H, self.W, 3), dtype=torch.float32, device=self.device)
-        self.t_curve = torch.linspace(0.0, 1.0, 40, device=self.device).view(40, 1)
+        # Endogenous visual motion flux trackers (100% brain-generated visual transients!)
+        self.vis_fast_e = torch.tensor(0.1, device=self.device)
+        self.vis_slow_e = torch.tensor(0.1, device=self.device)
 
-    def _palette_rgb(self, val: torch.Tensor, temp: torch.Tensor) -> torch.Tensor:
-        """Maps intensity val [..] and temporality temp [-1..+1] to RGB [.., 3]."""
-        p = (0.5 * (1.0 + temp)).clamp(0.0, 1.0)
-        if self.palette_mode == 1:    # Forest Cyberdelic (Emerald/Cyan Past <-> Gold/Magenta Future)
-            r = val * (0.15 + 0.85 * p)
-            g = val * (0.85 - 0.25 * (p - 0.5).abs())
-            b = val * (0.90 - 0.65 * p + 0.35 * torch.pow(p, 3.0))
-        elif self.palette_mode == 2:  # DMT Hyperbolic (Deep Violet/Cyan <-> Electric Gold/Crimson)
-            r = val * (0.30 + 0.70 * torch.pow(p, 1.5))
-            g = val * (0.20 + 0.75 * torch.sin(math.pi * p))
-            b = val * (1.00 - 0.55 * p)
-        else:                         # HSE Scientific Scope (Clean Blue <-> Amber/White)
-            r = val * p
-            g = val * (0.45 + 0.45 * p)
-            b = val * (1.0 - 0.65 * p)
-        return torch.stack([r, g, b], dim=-1)
+        self.pack_42x120 = torch.zeros((DATA_H, DATA_W), dtype=torch.float32, device=self.device)
 
     @torch.no_grad()
-    def update_from_vram_bus(self, bus: HardwareVRAMBus, attached: bool):
-        """Reads M_word[4, 8, 120] from VRAM Bus (or synthesizes demo wave if standalone)."""
-        self.phase_clock += 0.05
-        raw_32x120 = bus.wm_field_5x5x32x120[1, 3]  # [32, 120] written by neuro_pedal_gpu.py!
+    def step_and_pack_vram(self, bus: HardwareVRAMBus, attached: bool) -> torch.Tensor:
+        self.phase_clock_gpu.add_(0.05)
+        raw_32x120 = bus.wm_field_5x5x32x120[1, 3]
+        has_live = (raw_32x120.abs().amax() > 1e-5) if attached else torch.tensor(False, device=self.device)
 
-        if attached and raw_32x120.abs().max().item() > 1e-5:
-            # Detect active (Delta beat g, Theta substep l) write-head directly from frame-to-frame delta!
-            diff_32 = (raw_32x120 - self.prev_M_32x120).abs().mean(dim=1)
-            if diff_32.max().item() > 1e-5:
-                self.active_step_32 = int(torch.argmax(diff_32).item())
-            else:
-                self.active_step_32 = (self.active_step_32 + 1) % 32
-            self.prev_M_32x120.copy_(raw_32x120)
-            self.vis_M_4x8x120.lerp_(raw_32x120.view(G_DELTA_SLOTS, L_THETA_SLOTS, NUM_PAIRS), 0.28)
-        else:
-            # Standalone demo animation if neuro_pedal_gpu.py isn't running with --publish-vram-bus yet
-            t = self.phase_clock
-            self.active_step_32 = int((t * 4.5) % 32)
-            g_cur = self.active_step_32 // 8
-            l_cur = self.active_step_32 % 8
-            d_idx = torch.arange(NUM_PAIRS, device=self.device, dtype=torch.float32)
-            demo_vec = torch.sin(d_idx * 0.15 + t) * torch.cos(d_idx * 0.07 - t * 0.6)
-            self.vis_M_4x8x120[g_cur, l_cur].lerp_(demo_vec, 0.35)
+        diff_32 = (raw_32x120 - self.prev_M_32x120).abs().mean(dim=1)
+        has_diff = diff_32.amax() > 1e-5
+        live_step = torch.where(has_diff, torch.argmax(diff_32), (self.active_step_gpu + 1) % 32)
+        demo_step = ((self.phase_clock_gpu * 4.5).to(torch.long)) % 32
+        self.active_step_gpu.copy_(torch.where(has_live, live_step, demo_step))
+        self.prev_M_32x120.copy_(raw_32x120)
 
-        # Reconstruct exact 120-D Past, Present, Future, Chord, Sagitta, Temporality, and Gram K[4x4]!
-        g_act = self.active_step_32 // L_THETA_SLOTS
-        l_act = self.active_step_32 % L_THETA_SLOTS
-        S_cur = self.vis_M_4x8x120[g_act]  # [8, 120]
+        t = self.phase_clock_gpu
+        demo_vec = torch.sin(self.d_idx_120 * 0.15 + t) * torch.cos(self.d_idx_120 * 0.07 - t * 0.6)
+        step_onehot = F.one_hot(demo_step, num_classes=32).to(torch.float32).view(G_DELTA_SLOTS, L_THETA_SLOTS, 1)
+        demo_M = self.vis_M_4x8x120 + step_onehot * 0.35 * (demo_vec.view(1, 1, NUM_PAIRS) - self.vis_M_4x8x120)
+        live_M = self.vis_M_4x8x120 + 0.28 * (raw_32x120.view(G_DELTA_SLOTS, L_THETA_SLOTS, NUM_PAIRS) - self.vis_M_4x8x120)
+        self.vis_M_4x8x120.copy_(torch.where(has_live, live_M, demo_M))
+
+        self.vis_meta_64.lerp_(torch.where(has_live, bus.meta_64, self.vis_meta_64 * 0.98), 0.25)
+        demo_wb = torch.stack([torch.cos(t * 0.7), torch.sin(t * 0.7)]) * 0.15
+        demo_wg = torch.stack([-torch.cos(t * 0.7 + 0.3), -torch.sin(t * 0.7 + 0.3)]) * 0.15
+        self.vis_wave_beta.lerp_(torch.where(has_live, bus.meta_64[42:44], demo_wb), 0.20)
+        self.vis_wave_fastg.lerp_(torch.where(has_live, bus.meta_64[46:48], demo_wg), 0.20)
+        self.vis_rdm_16x16.lerp_(torch.where(has_live, bus.ripple_dag_5x16x16[1], self.vis_rdm_16x16 * 0.98), 0.25)
+
+        g_act_1d = (self.active_step_gpu // L_THETA_SLOTS).view(1)
+        l_act_1d = (self.active_step_gpu % L_THETA_SLOTS).view(1)
+        S_cur = self.vis_M_4x8x120.index_select(0, g_act_1d).squeeze(0)
 
         z_past = S_cur[0:2].mean(dim=0)
         z_now  = S_cur[3:5].mean(dim=0)
@@ -177,149 +286,427 @@ class GPUWorkingMemoryShader:
         self.vis_sag_120.lerp_(v_sag, 0.25)
         self.vis_temp_120.lerp_(v_temp, 0.25)
 
-        s_next = self.vis_s_120 + 0.18 * self.vis_chord_120 + 0.12 * (S_cur[l_act] - self.vis_s_120)
+        cur_120 = S_cur.index_select(0, l_act_1d).squeeze(0)
+        s_next = self.vis_s_120 + 0.18 * self.vis_chord_120 + 0.12 * (cur_120 - self.vis_s_120)
         self.vis_s_120.copy_(s_next * torch.rsqrt((s_next * s_next).sum() + 1e-6))
 
         M_flat = self.vis_M_4x8x120.reshape(G_DELTA_SLOTS, L_THETA_SLOTS * NUM_PAIRS)
         M_norm = M_flat * torch.rsqrt((M_flat * M_flat).sum(dim=1, keepdim=True) + 1e-6)
         self.vis_K_4x4.lerp_(torch.mm(M_norm, M_norm.T), 0.25)
 
-        # Record 2D orbit trail of s(t)
-        pt_2d = torch.mv(self.proj_2x120, self.vis_s_120).clamp(-0.52, 0.52)
-        self.trail_2d[self.trail_ptr] = pt_2d
-        self.trail_ptr = (self.trail_ptr + 1) % self.trail_2d.shape[0]
-        return z_past, z_now, z_fut
-
-    @torch.no_grad()
-    def render_frame_gpu(self, bus: HardwareVRAMBus, attached: bool) -> np.ndarray:
-        """Synthesizes the complete RGB frame [H, W, 3] strictly on GPU."""
-        z_past, z_now, z_fut = self.update_from_vram_bus(bus, attached)
-        self.frame_gpu.fill_(0.02)
-
-        g_act = self.active_step_32 // L_THETA_SLOTS
-        l_act = self.active_step_32 % L_THETA_SLOTS
-        cur_120 = self.vis_M_4x8x120[g_act, l_act]
-        amp_120 = (cur_120.abs() * 0.65 + self.vis_s_120.abs() * 0.35)
-        rel_120 = (amp_120 / (amp_120.mean() + 1e-4)).clamp(0.0, 3.5)
-        sparse_120 = torch.pow(torch.relu(rel_120 - 0.85), 1.8).clamp(0.0, 2.5)
-
-        # ── 1. CORTICAL MANDALA VIEWPORT [M_size x M_size] ──────────────────────
-        S = self.M_size
-        # (A) 120-Dipole Web colored by Temporality (Past Cyan <-> Future Gold)
-        w_fp16 = (sparse_120 * 0.42).to(torch.float16)
-        t_fp16 = (sparse_120 * self.vis_temp_120 * 0.42).to(torch.float16)
-        web_int = torch.einsum("d,dhw->hw", w_fp16, self.dipole_masks_120).to(torch.float32)
-        web_tmp = torch.einsum("d,dhw->hw", t_fp16, self.dipole_masks_120).to(torch.float32) / (web_int + 1e-4)
-
-        # (B) 120-Mode Polar Spectral Crown outside the ring (50..6400 Hz)
-        ray_len_120 = (0.06 + 0.24 * (sparse_120 / 2.5)).to(torch.float16)
-        ray_reach = torch.einsum("d,dhw->hw", ray_len_120, self.ray_ang_mask_120).to(torch.float32)
-        crown_int = torch.sigmoid((ray_reach - (self.rr - 0.63)) * 55.0) * (self.rr >= 0.62).to(torch.float32) * (self.rr < 0.96).to(torch.float32)
-        crown_tmp = torch.einsum("d,dhw->hw", self.vis_temp_120.to(torch.float16), self.ray_ang_mask_120).to(torch.float32)
-
-        # (C) Curved Bézier Trajectory Arc: Past (z_past) -> Present (z_now, bent by Sagitta!) -> Future (z_fut)
         p0 = torch.mv(self.proj_2x120, z_past).clamp(-0.52, 0.52)
         p1 = torch.mv(self.proj_2x120, z_now + self.vis_sag_120 * 1.4).clamp(-0.55, 0.55)
         p2 = torch.mv(self.proj_2x120, z_fut).clamp(-0.52, 0.52)
-        t_c = self.t_curve  # [40, 1]
-        bez_pts = ((1.0 - t_c) ** 2) * p0[None, :] + 2.0 * (1.0 - t_c) * t_c * p1[None, :] + (t_c ** 2) * p2[None, :]
-        d2_bez = (self.xx[None, :, :] - bez_pts[:, 0, None, None]) ** 2 + (self.yy[None, :, :] - bez_pts[:, 1, None, None]) ** 2
-        arc_glow = torch.exp(-d2_bez * 2400.0).amax(dim=0)
+        pt_s = torch.mv(self.proj_2x120, self.vis_s_120).clamp(-0.52, 0.52)
 
-        # Orbit trail of s(t) + Past/Present/Future nodes
-        d2_trail = (self.xx[None, :, :] - self.trail_2d[:, 0, None, None]) ** 2 + (self.yy[None, :, :] - self.trail_2d[:, 1, None, None]) ** 2
-        trail_glow = torch.exp(-d2_trail * 3200.0).mean(dim=0) * 8.0
-        fut_head = torch.exp(-((self.xx - p2[0]) ** 2 + (self.yy - p2[1]) ** 2) * 1800.0)
-        past_dot = torch.exp(-((self.xx - p0[0]) ** 2 + (self.yy - p0[1]) ** 2) * 2200.0)
+        self.trail_32x2.copy_(torch.roll(self.trail_32x2, shifts=-1, dims=0))
+        self.trail_32x2[-1].copy_(pt_s)
 
-        mandala_rgb = (
-            self._palette_rgb(web_int, web_tmp)
-            + self._palette_rgb(crown_int * 0.95, crown_tmp)
-            + torch.stack([arc_glow * 1.0, arc_glow * 0.85, arc_glow * 0.25], dim=-1)
-            + torch.stack([trail_glow * 0.3, trail_glow * 0.9, trail_glow * 1.0], dim=-1)
-            + torch.stack([fut_head * 1.2, fut_head * 0.2, fut_head * 0.9], dim=-1)
-            + torch.stack([past_dot * 0.1, past_dot * 0.8, past_dot * 1.2], dim=-1)
-            + self.electrode_nodes_hw[:, :, None] * 0.75
-        )
+        amp_120 = cur_120.abs() * 0.65 + self.vis_s_120.abs() * 0.35
+        rel_120 = (amp_120 / (amp_120.mean() + 1e-4)).clamp(0.0, 3.5)
+        sparse_120 = torch.pow(torch.relu(rel_120 - 0.85), 1.8).clamp(0.0, 2.5)
 
-        # Center mandala if HUD is hidden, else place on the left
-        x_off = (self.W - S) // 2 if (not self.show_hud) else 16
-        y_off = (self.H - S) // 2
-        self.frame_gpu[y_off : y_off + S, x_off : x_off + S] = mandala_rgb
+        # Endogenous visual transient flux of the rendered mandala + Bezier arc (100% brain-generated!)
+        vis_e_now = sparse_120.mean() + 0.5 * torch.sqrt((p1 * p1).sum() + (p2 * p2).sum() + 1e-8)
+        self.vis_fast_e.lerp_(vis_e_now, 0.45)
+        self.vis_slow_e.lerp_(vis_e_now, 0.04)
+        if attached:
+            bus.meta_64[62].copy_((self.vis_fast_e - self.vis_slow_e) / (self.vis_slow_e + 1e-3))
 
-        # ── 2. RIGHT-SIDE WORKING MEMORY TELEMETRY HUD ──────────────────────────
-        if self.show_hud and (self.W - (S + 48)) > 240:
-            hx0 = S + 32
-            hw = self.W - hx0 - 20
+        P = self.pack_42x120
+        P[0:32].copy_(self.vis_M_4x8x120.reshape(32, NUM_PAIRS))
+        P[32].copy_(sparse_120)
+        P[33].copy_(self.vis_temp_120)
+        P[34].copy_(self.vis_chord_120)
+        P[35].copy_(self.vis_sag_120)
+        P[36].copy_(self.vis_s_120)
+        P[37, 0:64].copy_(self.vis_meta_64)
+        P[38, 0:16].copy_(self.vis_K_4x4.reshape(16))
+        P[38, 16:18].copy_(p0)
+        P[38, 18:20].copy_(p1)
+        P[38, 20:22].copy_(p2)
+        P[38, 22].copy_(self.active_step_gpu.to(torch.float32))
+        P[38, 23:25].copy_(self.vis_wave_beta)
+        P[38, 25:27].copy_(self.vis_wave_fastg)
+        P[38, 27].copy_(self.vis_rdm_16x16.amax() + 1e-4)
+        P[38, 28:92].copy_(self.trail_32x2.reshape(64))
 
-            # Panel 1: 32-Step x 120-Dipole Bar Score M_word[4x8, 120] (top right)
-            ph1 = int(self.H * 0.42)
-            m_32x120 = self.vis_M_4x8x120.reshape(32, NUM_PAIRS).T.flip(0)  # [120 freq, 32 steps]
-            m_img = F.interpolate(m_32x120[None, None, :, :], size=(ph1, hw), mode="bilinear", align_corners=False)[0, 0]
-            m_rgb = self._palette_rgb(m_img.abs() * 2.2, m_img)
-            # Highlight active playhead column & 4 Delta beat dividers
-            col_play = int((self.active_step_32 + 0.5) / 32.0 * hw)
-            m_rgb[:, max(0, col_play - 2) : min(hw, col_play + 3)] += torch.tensor([0.75, 0.75, 0.75], device=self.device)
-            for b_div in (1, 2, 3):
-                c_d = int(b_div * hw / 4)
-                m_rgb[:, c_d : c_d + 1] = 0.45
-            self.frame_gpu[20 : 20 + ph1, hx0 : hx0 + hw] = m_rgb
+        rdm_flat = self.vis_rdm_16x16.reshape(256)
+        P[39, 0:120].copy_(rdm_flat[0:120])
+        P[40, 0:120].copy_(rdm_flat[120:240])
+        P[41, 0:16].copy_(rdm_flat[240:256])
+        return P
 
-            # Panel 2: 120-Dipole Strips — CHORD [120], SAGITTA [120], TEMPORALITY [120] (middle right)
-            py2 = 36 + ph1
-            ph2 = int(self.H * 0.24)
-            strips_3x120 = torch.stack([
-                self.vis_chord_120.abs() * 2.5,
-                self.vis_sag_120.abs() * 3.5,
-                0.5 * (1.0 + self.vis_temp_120),
-            ], dim=0)  # [3, 120]
-            st_img = F.interpolate(strips_3x120[None, None, :, :], size=(ph2, hw), mode="nearest")[0, 0]
-            st_temp = F.interpolate(self.vis_temp_120[None, None, None, :], size=(ph2, hw), mode="nearest")[0, 0]
-            self.frame_gpu[py2 : py2 + ph2, hx0 : hx0 + hw] = self._palette_rgb(st_img, st_temp)
 
-            # Panel 3: 4x4 Word Gram Coherence Matrix K[4x4] (bottom right)
-            py3 = py2 + ph2 + 16
-            ph3 = min(self.H - py3 - 20, hw // 2)
-            if ph3 > 32:
-                k_img = F.interpolate(self.vis_K_4x4[None, None, :, :], size=(ph3, ph3), mode="nearest")[0, 0]
-                self.frame_gpu[py3 : py3 + ph3, hx0 : hx0 + ph3] = self._palette_rgb(k_img.abs(), k_img)
+_VS_SRC = """
+#version 330 core
+void main() {
+    vec2 pos[4] = vec2[4](vec2(-1.0,-1.0), vec2(1.0,-1.0), vec2(-1.0,1.0), vec2(1.0,1.0));
+    gl_Position = vec4(pos[gl_VertexID], 0.0, 1.0);
+}
+"""
 
-        out_u8 = (self.frame_gpu.clamp(0.0, 1.0) * 255.0).to(torch.uint8).cpu().numpy()
-        return out_u8
+_FS_SRC = """
+#version 330 core
+uniform sampler2D uData;
+uniform vec2 uRes;
+uniform int uPalette;
+uniform int uShowHud;
+out vec4 fragColor;
+
+const vec2 ELEC[16] = vec2[16](
+    vec2( 0.5931, -0.1591), vec2( 0.4346, -0.4346), vec2( 0.1608, -0.2790), vec2( 0.1591, -0.5937),
+    vec2(-0.1591, -0.5931), vec2(-0.1608, -0.2790), vec2(-0.4340, -0.4340), vec2(-0.5931, -0.1597),
+    vec2(-0.5931,  0.1591), vec2(-0.4346,  0.4346), vec2(-0.1608,  0.2784), vec2(-0.1591,  0.5931),
+    vec2( 0.1591,  0.5937), vec2( 0.1608,  0.2790), vec2( 0.4340,  0.4340), vec2( 0.5931,  0.1585)
+);
+const vec2 REF_PIN = vec2( 0.3217, 0.0);
+const vec2 GND_PIN = vec2(-0.3211, 0.0);
+
+float fetch(int r, int c) {
+    return texelFetch(uData, ivec2(c, r), 0).r;
+}
+
+float fetchRdm(int idx) {
+    int r = 39 + (idx / 120);
+    int c = idx - (idx / 120) * 120;
+    return fetch(r, c);
+}
+
+vec3 paletteRGB(float val, float temp) {
+    float p = clamp(0.5 * (1.0 + temp), 0.0, 1.0);
+    if (uPalette == 1) {
+        return vec3(val * (0.15 + 0.85 * p), val * (0.85 - 0.25 * abs(p - 0.5)), val * (0.90 - 0.65 * p + 0.35 * p * p * p));
+    } else if (uPalette == 2) {
+        return vec3(val * (0.30 + 0.70 * pow(p, 1.5)), val * (0.20 + 0.75 * sin(3.14159265 * p)), val * (1.00 - 0.55 * p));
+    } else {
+        return vec3(val * p, val * (0.45 + 0.45 * p), val * (1.0 - 0.65 * p));
+    }
+}
+
+float segDist2(vec2 p, vec2 a, vec2 b) {
+    vec2 ab = b - a;
+    float t = clamp(dot(p - a, ab) / (dot(ab, ab) + 1e-6), 0.0, 1.0);
+    vec2 d = (p - a) - t * ab;
+    return dot(d, d);
+}
+
+float arrowGlow(vec2 uv, vec2 v) {
+    float vn = sqrt(dot(v, v) + 1e-8);
+    vec2 vend = (v / vn) * (0.32 * tanh(vn * 8.0) + 0.08);
+    float d2s = segDist2(uv, vec2(0.0), vend);
+    vec2 dt = uv - vend;
+    return max(exp(-d2s * 2600.0) * 0.85, exp(-dot(dt, dt) * 1600.0) * 1.25);
+}
+
+vec3 wmBarColor(int idx) {
+    if (idx == 0) return vec3(0.20, 0.90, 0.70);
+    if (idx == 1) return vec3(0.20, 0.75, 1.00);
+    if (idx == 2) return vec3(0.85, 0.65, 1.00);
+    if (idx == 3) return vec3(0.25, 1.00, 0.45);
+    if (idx == 4) return vec3(1.00, 0.35, 0.30);
+    if (idx == 5) return vec3(1.00, 0.80, 0.20);
+    if (idx == 6) return vec3(0.30, 0.95, 1.00);
+    if (idx == 7) return vec3(1.00, 0.55, 0.85);
+    if (idx == 8) return vec3(0.45, 0.85, 1.00);
+    return vec3(1.00, 0.90, 0.35);
+}
+
+float wmBarVal(int idx) {
+    if (idx == 0) return clamp(fetch(37, 0), 0.0, 1.0);
+    if (idx == 1) return clamp(fetch(37, 1), 0.0, 1.0);
+    if (idx == 2) return clamp(fetch(37, 10) / 2.5, 0.0, 1.0);
+    if (idx == 3) return clamp(fetch(37, 11), 0.0, 1.0);
+    if (idx == 4) return clamp(fetch(37, 12), 0.0, 1.0);
+    if (idx == 5) return clamp(0.5 * (1.0 + fetch(37, 13)), 0.0, 1.0);
+    if (idx == 6) return clamp(fetch(37, 16), 0.0, 1.0);
+    if (idx == 7) return clamp(0.5 * (1.0 + fetch(37, 17) * 2.0), 0.0, 1.0);
+    if (idx == 8) return clamp(fetch(37, 18), 0.0, 1.0);
+    return clamp(fetch(37, 19) * 3.0, 0.0, 1.0);
+}
+
+vec3 senseBarColor(int idx) {
+    if (idx == 0) return vec3(1.00, 0.82, 0.20); // OUR_AUD
+    if (idx == 1) return vec3(0.18, 0.95, 1.00); // OUR_VIS
+    if (idx == 2) return vec3(0.25, 0.55, 1.00); // Oz
+    if (idx == 3) return vec3(0.20, 0.85, 0.85); // Pz
+    if (idx == 4) return vec3(0.25, 0.95, 0.45); // Cz
+    if (idx == 5) return vec3(0.85, 0.95, 0.25); // FCz
+    if (idx == 6) return vec3(1.00, 0.55, 0.20); // F3/F4
+    return vec3(1.00, 0.28, 0.55);               // Fpz/AFz
+}
+
+float senseBarVal(int idx) {
+    if (idx == 0) return clamp(fetch(37, 27), 0.0, 1.0);
+    if (idx == 1) return clamp(fetch(37, 30), 0.0, 1.0);
+    return clamp(fetch(37, 32 + (idx - 2)), 0.0, 1.0);
+}
+
+void main() {
+    vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+    float S = min(uRes.y, uRes.x * 0.56);
+    float xOff = (uShowHud == 0) ? 0.5 * (uRes.x - S) : 14.0;
+    float yOff = 0.5 * (uRes.y - S);
+
+    vec3 col = vec3(0.018, 0.020, 0.030);
+
+    // 1. CORTICAL MANDALA VIEWPORT
+    if (px.x >= xOff && px.x < xOff + S && px.y >= yOff && px.y < yOff + S) {
+        vec2 uv = ((px - vec2(xOff, yOff)) / (0.5 * S)) - 1.0;
+        float r = length(uv);
+        float theta = atan(uv.y, uv.x);
+
+        float webInt = 0.0;
+        float webTmp = 0.0;
+        if (r < 0.65) {
+            int idx = 0;
+            for (int i = 0; i < 16; i++) {
+                for (int j = i + 1; j < 16; j++) {
+                    float w = fetch(32, idx);
+                    if (w > 0.015) {
+                        float d2 = segDist2(uv, ELEC[i], ELEC[j]);
+                        float m = exp(-d2 * 1150.0) * w * 0.42;
+                        webInt += m;
+                        webTmp += m * fetch(33, idx);
+                    }
+                    idx++;
+                }
+            }
+            webTmp /= (webInt + 1e-4);
+        }
+
+        float crownInt = 0.0;
+        float crownTmp = 0.0;
+        if (r >= 0.61 && r < 0.96) {
+            for (int d = 0; d < 120; d++) {
+                float rayAng = -3.14159265 + (6.2831853 * float(d)) / 120.0;
+                float da = sin(0.5 * (theta - rayAng));
+                float angM = exp(-(da * da) * 950.0);
+                float rayLen = 0.06 + 0.24 * clamp(fetch(32, d) / 2.5, 0.0, 1.0);
+                float radM = 1.0 / (1.0 + exp(-((rayLen - (r - 0.63)) * 55.0)));
+                float c = angM * radM;
+                crownInt += c;
+                crownTmp += c * fetch(33, d);
+            }
+            crownTmp /= (crownInt + 1e-4);
+        }
+
+        float elGlow = 0.0;
+        for (int i = 0; i < 16; i++) {
+            vec2 de = uv - ELEC[i];
+            elGlow = max(elGlow, exp(-dot(de, de) * 1900.0));
+        }
+        float refGlow = exp(-dot(uv - REF_PIN, uv - REF_PIN) * 1400.0);
+        float gndGlow = exp(-dot(uv - GND_PIN, uv - GND_PIN) * 1400.0);
+        float pcbRing = exp(-((r - 0.635) * (r - 0.635)) * 5500.0) * 0.25;
+
+        vec2 p0 = vec2(fetch(38, 16), fetch(38, 17));
+        vec2 p1 = vec2(fetch(38, 18), fetch(38, 19));
+        vec2 p2 = vec2(fetch(38, 20), fetch(38, 21));
+        float arcGlow = 0.0;
+        if (r < 0.65) {
+            for (int k = 0; k < 28; k++) {
+                float t = float(k) / 27.0;
+                float omt = 1.0 - t;
+                vec2 bp = omt * omt * p0 + 2.0 * omt * t * p1 + t * t * p2;
+                vec2 db = uv - bp;
+                arcGlow = max(arcGlow, exp(-dot(db, db) * 2400.0));
+            }
+        }
+        float trailGlow = 0.0;
+        if (r < 0.65) {
+            for (int k = 0; k < 32; k++) {
+                vec2 tp = vec2(fetch(38, 28 + k * 2), fetch(38, 29 + k * 2));
+                vec2 dt = uv - tp;
+                trailGlow += exp(-dot(dt, dt) * 3000.0);
+            }
+            trailGlow *= 0.25;
+        }
+        float futDot = exp(-dot(uv - p2, uv - p2) * 1800.0);
+        float pastDot = exp(-dot(uv - p0, uv - p0) * 2200.0);
+
+        vec2 wb = vec2(fetch(38, 23), fetch(38, 24));
+        vec2 wg = vec2(fetch(38, 25), fetch(38, 26));
+        float wbGlow = (r < 0.55) ? arrowGlow(uv, wb) : 0.0;
+        float wgGlow = (r < 0.55) ? arrowGlow(uv, wg) : 0.0;
+
+        col += paletteRGB(webInt, webTmp)
+             + paletteRGB(crownInt * 0.90, crownTmp)
+             + vec3(1.0, 0.85, 0.25) * arcGlow
+             + vec3(0.25, 0.85, 1.0) * trailGlow
+             + vec3(1.2, 0.22, 0.88) * futDot
+             + vec3(0.12, 0.82, 1.2) * pastDot
+             + vec3(1.0, 0.22, 0.35) * wbGlow
+             + vec3(0.15, 0.95, 0.85) * wgGlow
+             + vec3(1.0, 0.25, 0.12) * refGlow
+             + vec3(0.15, 1.0, 0.45) * gndGlow
+             + vec3(0.78) * elGlow
+             + vec3(0.55) * pcbRing;
+    }
+
+    // 2. RIGHT-SIDE 100% GPU WORKING MEMORY & SENSE HUD
+    float hx0 = S + 28.0;
+    float hw = uRes.x - hx0 - 18.0;
+    if (uShowHud == 1 && hw > 160.0 && px.x >= hx0 && px.x < hx0 + hw) {
+        float lx = (px.x - hx0) / hw;
+        float ph1 = uRes.y * 0.33;
+        float py2 = 28.0 + ph1;
+        float ph2 = uRes.y * 0.14;
+        float py3 = py2 + ph2 + 12.0;
+        float ph3 = uRes.y * 0.24;
+        float py4 = py3 + ph3 + 12.0;
+        float ph4 = max(40.0, uRes.y - py4 - 16.0);
+
+        if (px.y >= 16.0 && px.y < 16.0 + ph1) {
+            float ly = (px.y - 16.0) / ph1;
+            int step = clamp(int(lx * 32.0), 0, 31);
+            int dip = clamp(int((1.0 - ly) * 120.0), 0, 119);
+            float mv = fetch(step, dip);
+            col = paletteRGB(abs(mv) * 2.2, mv);
+            float act = fetch(38, 22);
+            if (abs(lx * 32.0 - (act + 0.5)) < 0.42) col += vec3(0.65);
+            if (abs(lx - 0.25) < 0.003 || abs(lx - 0.50) < 0.003 || abs(lx - 0.75) < 0.003) col += vec3(0.30);
+        }
+        else if (px.y >= py2 && px.y < py2 + ph2) {
+            float ly = (px.y - py2) / ph2;
+            int dip = clamp(int(lx * 120.0), 0, 119);
+            float tmp = fetch(33, dip);
+            float val = (ly < 0.333) ? abs(fetch(34, dip)) * 2.5
+                      : (ly < 0.666) ? abs(fetch(35, dip)) * 3.5
+                      : 0.5 * (1.0 + tmp);
+            col = paletteRGB(val, tmp);
+        }
+        else if (px.y >= py3 && px.y < py3 + ph3) {
+            float sq = min(ph3, (hw - 14.0) * 0.5);
+            float ry = (px.y - py3) / sq;
+            if (ry >= 0.0 && ry < 1.0) {
+                if (px.x < hx0 + sq) {
+                    float rx = (px.x - hx0) / sq;
+                    int rIdx = clamp(int(ry * 16.0), 0, 15) * 16 + clamp(int(rx * 16.0), 0, 15);
+                    float rv = clamp(fetchRdm(rIdx) / max(fetch(38, 27), 1e-4), 0.0, 1.0);
+                    col = paletteRGB(rv, rv * 2.0 - 1.0);
+                } else if (px.x >= hx0 + sq + 14.0 && px.x < hx0 + 2.0 * sq + 14.0) {
+                    float kx = (px.x - (hx0 + sq + 14.0)) / sq;
+                    int kIdx = clamp(int(ry * 4.0), 0, 3) * 4 + clamp(int(kx * 4.0), 0, 3);
+                    float kv = fetch(38, kIdx);
+                    col = paletteRGB(abs(kv), kv);
+                }
+            }
+        }
+        else if (px.y >= py4 && px.y < py4 + ph4) {
+            float ly = (px.y - py4) / ph4;
+            if (lx < 0.50) {
+                float sx = lx / 0.50;
+                float rowF = ly * 10.0;
+                int rowI = clamp(int(rowF), 0, 9);
+                float rf = fract(rowF);
+                if (rf > 0.16 && rf < 0.84) {
+                    float v = wmBarVal(rowI);
+                    vec3 bc = wmBarColor(rowI);
+                    col = (sx <= v) ? bc * 0.92 : bc * 0.11;
+                }
+            } else if (lx >= 0.54) {
+                float sx = (lx - 0.54) / 0.46;
+                float rowF = ly * 8.0;
+                int rowI = clamp(int(rowF), 0, 7);
+                float rf = fract(rowF);
+                if (rf > 0.16 && rf < 0.84) {
+                    float v = senseBarVal(rowI);
+                    vec3 bc = senseBarColor(rowI);
+                    col = (sx <= v) ? bc * 0.96 : bc * 0.12;
+                }
+            }
+        }
+    }
+
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+
+class ZeroCopyGLWidget(QOpenGLWidget):
+    """Pure GPU QOpenGLWidget: 19.7 KB CUDA->PBO->GL_R32F + Pure GLSL 330 Core Shader."""
+
+    def __init__(self, fps: int, parent=None):
+        super().__init__(parent)
+        self.palette_mode = 1
+        self.show_hud = True
+        self.bus = HardwareVRAMBus()
+        self.attached = self.bus.try_attach_to_existing_vram()
+        self.vis_stream = torch.cuda.Stream(priority=0)
+        self.packer = TinyVRAMStatePacker()
+        self.bridge: _TinyCudaGLBridge | None = None
+        self.gl_prog: QOpenGLShaderProgram | None = None
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.update)
+        self.timer.start(max(12, int(1000 / max(15, fps))))
+
+    def initializeGL(self):
+        torch.cuda.init()
+        self.bridge = _TinyCudaGLBridge(self.context())
+        prog = QOpenGLShaderProgram(self)
+        if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, _VS_SRC):
+            raise RuntimeError(f"VS error: {prog.log()}")
+        if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, _FS_SRC):
+            raise RuntimeError(f"FS error: {prog.log()}")
+        if not prog.link():
+            raise RuntimeError(f"Link error: {prog.log()}")
+        prog.bind()
+        prog.setUniformValue("uData", 0)
+        prog.release()
+        self.gl_prog = prog
+
+    def resizeGL(self, w: int, h: int):
+        if self.bridge is not None:
+            dpr = self.devicePixelRatioF()
+            self.bridge.glViewport(0, 0, max(1, int(w * dpr)), max(1, int(h * dpr)))
+
+    def paintGL(self):
+        if self.bridge is None or self.gl_prog is None:
+            return
+        if not self.attached:
+            self.attached = self.bus.try_attach_to_existing_vram()
+
+        with torch.cuda.stream(self.vis_stream):
+            data_42x120 = self.packer.step_and_pack_vram(self.bus, self.attached)
+
+        self.bridge.upload_data_vram_to_texture(data_42x120, self.vis_stream)
+        dpr = self.devicePixelRatioF()
+        rw = max(1, int(self.width() * dpr))
+        rh = max(1, int(self.height() * dpr))
+        self.bridge.glViewport(0, 0, rw, rh)
+        self.bridge.glClearColor(0.015, 0.015, 0.025, 1.0)
+        self.bridge.glClear(GL_COLOR_BUFFER_BIT)
+
+        self.gl_prog.bind()
+        self.gl_prog.setUniformValue("uRes", QVector2D(float(rw), float(rh)))
+        self.gl_prog.setUniformValue("uPalette", int(self.palette_mode))
+        self.gl_prog.setUniformValue("uShowHud", 1 if self.show_hud else 0)
+        self.bridge.glBindVertexArray(self.bridge.vao_id)
+        self.bridge.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+        self.bridge.glBindVertexArray(0)
+        self.gl_prog.release()
+
+    def closeEvent(self, event):
+        if self.attached:
+            self.bus.meta_64[62].zero_()
+        if self.bridge is not None:
+            self.makeCurrent()
+            self.bridge.release()
+            self.doneCurrent()
+        super().closeEvent(event)
 
 
 class VisualizerWindow(QMainWindow):
     def __init__(self, width: int = 1280, height: int = 720, fps: int = 60, fullscreen: bool = False):
         super().__init__()
-        self.setWindowTitle("NeuroPedal — 23,040-D Working Memory & JEPA Trajectory Visualizer (OBS / Projector)")
+        self.setWindowTitle("NeuroPedal — 100% GPU GLSL Zero-Copy Working Memory Visualizer")
         self.resize(width, height)
-        self.setStyleSheet("background-color: #050508;")
-
-        self.bus = HardwareVRAMBus()
-        self.attached = self.bus.try_attach_to_existing_vram()
-        self.vis_stream = torch.cuda.Stream(priority=0) if torch.cuda.is_available() else None
-        self.shader = GPUWorkingMemoryShader(width=width, height=height)
-        self.rgb_buf = np.zeros((height, width, 3), dtype=np.uint8)
-
-        self.canvas = _CanvasWidget(self)
-        self.setCentralWidget(self.canvas)
-
+        self.gl_widget = ZeroCopyGLWidget(fps=fps, parent=self)
+        self.setCentralWidget(self.gl_widget)
         if fullscreen:
             self.showFullScreen()
-
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self._on_frame)
-        self.timer.start(max(10, int(1000 / max(15, fps))))
-
-    def _on_frame(self):
-        if not self.attached:
-            self.attached = self.bus.try_attach_to_existing_vram()
-        if self.vis_stream is not None:
-            with torch.cuda.stream(self.vis_stream):
-                self.rgb_buf = self.shader.render_frame_gpu(self.bus, self.attached)
-        else:
-            self.rgb_buf = self.shader.render_frame_gpu(self.bus, self.attached)
-        self.canvas.update()
 
     def keyPressEvent(self, event: QKeyEvent):
         k = event.key()
@@ -329,45 +716,31 @@ class VisualizerWindow(QMainWindow):
             else:
                 self.showFullScreen()
         elif k == Qt.Key.Key_H:
-            self.shader.show_hud = not self.shader.show_hud
+            self.gl_widget.show_hud = not self.gl_widget.show_hud
         elif k == Qt.Key.Key_1:
-            self.shader.palette_mode = 1
+            self.gl_widget.palette_mode = 1
         elif k == Qt.Key.Key_2:
-            self.shader.palette_mode = 2
+            self.gl_widget.palette_mode = 2
         elif k == Qt.Key.Key_3:
-            self.shader.palette_mode = 3
+            self.gl_widget.palette_mode = 3
         elif k in (Qt.Key.Key_Q, Qt.Key.Key_Escape):
             self.close()
 
 
-class _CanvasWidget(QWidget):
-    def __init__(self, parent: VisualizerWindow):
-        super().__init__(parent)
-        self.p_win = parent
-
-    def paintEvent(self, _event):
-        arr = self.p_win.rgb_buf
-        h, w, _ = arr.shape
-        qimg = QImage(arr.data, w, h, w * 3, QImage.Format.Format_RGB888)
-        painter = QPainter(self)
-        painter.drawImage(self.rect(), qimg)
-
-        if self.p_win.shader.show_hud:
-            painter.setPen(Qt.GlobalColor.white)
-            st = "VRAM CUDA-IPC: ATTACHED (LIVE ZERO-COPY)" if self.p_win.attached else "VRAM CUDA-IPC: WAITING FOR --publish-vram-bus (DEMO)"
-            step = self.p_win.shader.active_step_32
-            g, l = (step // 8) + 1, (step % 8) + 1
-            painter.drawText(24, 28, f"{st} | Slot: Delta G{g} / Theta L{l} | [F] Fullscreen  [H] Hide HUD  [1/2/3] Palette")
-        painter.end()
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Zero-Copy CUDA-IPC Working Memory Visualizer")
+    parser = argparse.ArgumentParser(description="100% GPU GLSL + 19.7 KB Zero-Copy CUDA->GL WM Visualizer")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--fps", type=int, default=60)
     parser.add_argument("--fullscreen", action="store_true", default=False)
     args = parser.parse_args()
+
+    QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_UseDesktopOpenGL)
+    fmt = QSurfaceFormat()
+    fmt.setVersion(3, 3)
+    fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+    fmt.setSwapInterval(1)
+    QSurfaceFormat.setDefaultFormat(fmt)
 
     app = QApplication(sys.argv)
     win = VisualizerWindow(width=args.width, height=args.height, fps=args.fps, fullscreen=args.fullscreen)
