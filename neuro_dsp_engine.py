@@ -1,21 +1,12 @@
 #!/usr/bin/env python3
 """
 ===================================================================================
-neuro_dsp_engine.py — Direct 23,040-D (6 x 4 x 8 x 120) 2D-Toroidal Stream Engine
+neuro_dsp_engine.py — Dual-Gradient Pro-DJ Embedding-Psytrance Engine (100% GPU)
 ===================================================================================
-- ZERO AUDIO ECHO / DELAY BUFFER: The brain has no acoustic delay line!
-- TRUE JOINT 2D TOROIDAL ADDRESSING (g_Delta in 0..3, l_Theta in 0..7):
-  Every moment of Gamma lives at an exact 2D coordinate (g_Delta, l_Theta) on the
-  32-cell torus M_bar[6, 4, 8, 120] without marginal collapsing.
-- DYNAMICAL CONCEPT LINKING ACROSS THETAS ON DELTAS (Replacing Echo):
-  At every sample, the engine reads 4 topological neighbors directly from M_bar:
-  1) z_now(g, l)        : Current concept at (Delta word g, Theta syllable l)
-  2) z_th_prev(g, l-1)  : Previous Theta syllable (retrospective Fast-Gamma trace)
-  3) z_th_next(g, l+1)  : Next Theta syllable (prospective Slow-Gamma lookahead)
-  4) z_dl_prev(g-1, l)  : Same Theta phase on the PREVIOUS Delta word (2D orthogonal
-                          bridge across words, Fan et al., 2024; Yang & Yu, 2026)
-- These 4 manifold points drive 120-D syllable-to-syllable kinematic glides (v_theta),
-  word-to-word phase bridges (v_delta), and cross-time harmonic resonance.
+- Online SIGReg-style Isotropic Whitening on S^119 (D'Agostino et al., NeurIPS 2026)
+  so real EEG Working Memory has exact 1:1 equal authority against the Emulator with
+  zero static electrode-impedance bias and full 120-dipole controllability!
+- Live Latent SNR & 6-Band Hardware Debug Telemetry (NUM_TELEMETRY = 64 + 16 ch RMS).
 ===================================================================================
 """
 
@@ -24,21 +15,28 @@ import math
 import torch
 import torch.nn as nn
 
-from neuro_wm_core_universal import (
-    CanonicalJEPAWMCore,
+from neuro_wm_core_universal import CanonicalJEPAWMCore
+from neuro_wm_geometry import (
     G_DELTA_SLOTS,
     L_THETA_SLOTS,
     NUM_BANDS,
+    NUM_CHANNELS,
     NUM_PAIRS,
-    quantize_q15,
+    build_1pole_lpf_matrix,
+    build_hodge_26mm_basis,
+    sblend_norm_preserving,
 )
-from neuro_style_priors import build_7octave_modal_matrices, make_style_priors_flat32
+from neuro_style_priors import build_7octave_modal_matrices
+from neuro_wm_emulator import IdealWMPsytranceEmulator
+from neuro_noise_basis import SpectralStochasticBasisGPU
 
-NUM_TELEMETRY = 38
+NUM_TELEMETRY = 64  # [0..37]=core, [38..40]=mix/D_eff/stoch, [41..63]=HW & WM debug
+_build_hodge_26mm_basis = build_hodge_26mm_basis
+DELAY_BUF_LEN = 24000
 
 
 class GPUCoherentNeuroPedal(nn.Module):
-    """100% GPU Direct 23,040-D Joint (Delta x Theta) Toroidal Dynamical Stream Synthesizer (Zero Echo)."""
+    """Dual-Gradient (AI-Prior -> WM & Stochastic -> WM) Pro-DJ Psytrance Engine."""
 
     def __init__(
         self,
@@ -46,8 +44,11 @@ class GPUCoherentNeuroPedal(nn.Module):
         block_size: int = 64,
         mode: str = "psytrance",
         style: str = "forest",
-        style_assist: float = 0.55,
-        wet_mix: float = 0.74,
+        style_assist: float = 0.0,
+        eeg_mix: float = 0.0,
+        stochastic: float = 0.50,
+        emu_bpm: float = 138.0,
+        wet_mix: float = 0.78,
         min_gate: float = 0.15,
         fpga_sim_q15: bool = False,
         device: torch.device | None = None,
@@ -63,98 +64,157 @@ class GPUCoherentNeuroPedal(nn.Module):
         self.min_gate = float(min_gate)
         self.fpga_sim_q15 = bool(fpga_sim_q15)
 
-        N = self.block_size
-        M = NUM_PAIRS
+        N, M = self.block_size, NUM_PAIRS
+        for k_name, t_val in build_7octave_modal_matrices(self.audio_fs, N).items():
+            self.register_buffer(k_name, t_val)
 
-        mats = build_7octave_modal_matrices(self.audio_fs, N)
-        for k_name, tensor_val in mats.items():
-            self.register_buffer(k_name, tensor_val)
+        U_120, ux_scaled = build_hodge_26mm_basis()
+        self.register_buffer("U_120x120", U_120)
+        self.register_buffer("U_grad_15x120", U_120[0:15].contiguous())
+        self.register_buffer("U_curl_105x120", U_120[15:120].contiguous())
+        self.register_buffer("ux_120_scaled", ux_scaled)
+
+        self.emulator = IdealWMPsytranceEmulator(
+            U_120x120=U_120, audio_fs=self.audio_fs, block_size=N, bpm=emu_bpm, device=self.device
+        )
+        self.stoch_basis = SpectralStochasticBasisGPU(
+            U_120x120=U_120, audio_fs=self.audio_fs, block_size=N, device=self.device
+        )
+
+        self.register_buffer("eeg_mix_gpu", torch.tensor(float(max(0.0, min(1.0, eeg_mix))), dtype=torch.float32))
+        self.register_buffer("stochastic_gpu", torch.tensor(float(max(0.0, min(1.0, stochastic))), dtype=torch.float32))
+
+        curl_grp = torch.zeros(8, 105, dtype=torch.float32)
+        for b in range(8):
+            i0, i1 = (b * 105) // 8, ((b + 1) * 105) // 8
+            curl_grp[b, i0:i1] = 1.0 / float(max(1, i1 - i0))
+        self.register_buffer("curl_grp_8x105", curl_grp)
+
+        metal_hz = torch.tensor([
+            3147.0, 3683.0, 4219.0, 4871.0, 5413.0, 6089.0, 6733.0, 7411.0,
+            8123.0, 8867.0, 9643.0, 10453.0, 11299.0, 12161.0, 13043.0, 13963.0,
+        ], dtype=torch.float32)
+        self.register_buffer("metal_inc_16", metal_hz * (2.0 * math.pi / float(self.audio_fs)))
+        self.register_buffer("metal_phases_16", torch.zeros(16, dtype=torch.float32))
+
+        # SIGReg-style Online Isotropic Whitening Buffers for 120-D Brain WM (D'Agostino et al. 2026)
+        self.register_buffer("eeg_z_mean_120", torch.zeros(M))
+        self.register_buffer("eeg_z_var_120", torch.full((M,), 0.05))
+        self.register_buffer("eeg_z_fast_120", torch.zeros(M))
+        self.register_buffer("latent_snr_gpu", torch.tensor(0.0))
+
+        self.register_buffer("smooth_wm_drift_120", torch.zeros(M))
+        self.register_buffer("z_wm_120", torch.zeros(M))
+        self.register_buffer("z_stoch_120", torch.zeros(M))
+        self.register_buffer("z_drive_120", torch.zeros(M))
+        self.register_buffer("prng_state_120", torch.linspace(0.11, 0.97, M, dtype=torch.float32))
+
+        self.register_buffer("delay_buf_2xL", torch.zeros(2, DELAY_BUF_LEN, dtype=torch.float32))
+        self.register_buffer("delay_ptr", torch.zeros((), dtype=torch.long))
+
+        harm_14, harm_10 = torch.arange(1, 15, dtype=torch.float32), torch.arange(1, 11, dtype=torch.float32)
+        self.register_buffer("harm_14", harm_14)
+        self.register_buffer("saw_amp_14", ((-1.0) ** torch.arange(14, dtype=torch.float32)) / harm_14)
+        self.register_buffer("harm_10", harm_10)
+        self.register_buffer("saw_amp_10", ((-1.0) ** torch.arange(10, dtype=torch.float32)) / harm_10)
+        self.register_buffer("phrygian_8", torch.tensor([1.0, 1.06667, 1.25, 1.33333, 1.5, 1.6, 1.8, 2.0]))
+        self.register_buffer("word_harm_4", torch.tensor([1.0, 1.5, 2.0, 2.5]))
+        self.register_buffer("_min_gate_scalar", torch.tensor(self.min_gate))
+        self.register_buffer("_slide_slow", torch.tensor(0.08))
+        self.register_buffer("_slide_fast", torch.tensor(0.85))
+
+        H_185, A_185 = build_1pole_lpf_matrix(185.0, float(self.audio_fs), N)
+        self.register_buffer("H_lp185_NxN", H_185)
+        self.register_buffer("A_lp185_N", A_185)
+        self.register_buffer("high_hpf_lp_2", torch.zeros(2))
+        self.register_buffer("high_rms_ema", torch.tensor(0.22))
 
         self.register_buffer("state_re", torch.zeros(M))
         self.register_buffer("state_im", torch.zeros(M))
-        self.register_buffer("osc_phases_120", torch.zeros(M))
-        self.register_buffer("mod_phases_120", torch.zeros(M))
-        self.register_buffer("osc_env_120", torch.zeros(M))
 
-        # Audio-rate (750 Hz) full-rank 23,040-D mirrors (joint [4, 8, 120] torus, ZERO marginal collapse!)
-        init_s = torch.ones(M) / math.sqrt(float(M))
-        self.register_buffer("aud_s_state", init_s.clone())
-        self.register_buffer("aud_M_bar_6x32x120", torch.zeros(NUM_BANDS, 32, M))
-        self.register_buffer("aud_M_word_32x120", torch.zeros(32, M))
-        self.register_buffer("aud_burst_z", torch.zeros(M))
-        self.register_buffer("aud_gate_120", torch.full((M,), 0.5))
-        self.register_buffer("aud_clear_120", torch.zeros(M))
-        self.register_buffer("aud_prosp_120", torch.zeros(M))
+        for name in ("mix_z_now_120", "mix_z_next_120", "mix_z_past_120", "mix_sens_120",
+                     "mix_clear_120", "mix_prosp_120", "mix_burst_120", "osc_env_120",
+                     "g_spec_ema_120", "wm_hf_120"):
+            self.register_buffer(name, torch.zeros(M))
+        self.register_buffer("aud_s_state", torch.ones(M) / math.sqrt(float(M)))
+        self.register_buffer("mix_gate_120", torch.full((M,), 0.65))
+        self.register_buffer("mix_C_6x120", torch.zeros(NUM_BANDS, M))
+        self.register_buffer("mix_word_4x8x120", torch.zeros(G_DELTA_SLOTS, L_THETA_SLOTS, M))
+        self.register_buffer("mix_uG_4x120", torch.zeros(G_DELTA_SLOTS, M))
+        self.register_buffer("mix_tau_ms", torch.tensor(48.0))
+        self.register_buffer("mix_beta_dir_2", torch.tensor([1.0, 0.0]))
+        self.register_buffer("d_eff_wm", torch.tensor(8.0))
+        self.register_buffer("syll_salience_ema", torch.tensor(0.0))
+        self.register_buffer("syll_salience_var", torch.tensor(0.15))
+        self.register_buffer("last_sal_z", torch.tensor(0.0))
+        self.register_buffer("last_g_now_15", torch.zeros(15))
 
-        # Topological shift index tables on the 32-cell (4 Delta x 8 Theta) torus:
-        # cell = g * 8 + l
-        g_grid = torch.arange(G_DELTA_SLOTS, dtype=torch.long)[:, None].expand(G_DELTA_SLOTS, L_THETA_SLOTS)
-        l_grid = torch.arange(L_THETA_SLOTS, dtype=torch.long)[None, :].expand(G_DELTA_SLOTS, L_THETA_SLOTS)
-        idx_th_prev = (g_grid * L_THETA_SLOTS + ((l_grid - 1) % L_THETA_SLOTS)).reshape(32)
-        idx_th_next = (g_grid * L_THETA_SLOTS + ((l_grid + 1) % L_THETA_SLOTS)).reshape(32)
-        idx_dl_prev = (((g_grid - 1) % G_DELTA_SLOTS) * L_THETA_SLOTS + l_grid).reshape(32)
-        idx_dl_next = (((g_grid + 1) % G_DELTA_SLOTS) * L_THETA_SLOTS + l_grid).reshape(32)
-        self.register_buffer("idx_th_prev_32", idx_th_prev)
-        self.register_buffer("idx_th_next_32", idx_th_next)
-        self.register_buffer("idx_dl_prev_32", idx_dl_prev)
-        self.register_buffer("idx_dl_next_32", idx_dl_next)
+        self.register_buffer("dj_acid_fc", torch.tensor(950.0))
+        self.register_buffer("dj_acid_q", torch.tensor(2.6))
+        self.register_buffer("dj_bass_bite", torch.tensor(1050.0))
+        self.register_buffer("dj_clear_smooth", torch.tensor(0.05))
+        self.register_buffer("dj_curl_e8", torch.full((8,), 0.25))
+        self.register_buffer("dj_curl_s8", torch.zeros(8))
 
-        idx_m = torch.arange(M)
-        self.register_buffer("mask_up_10", (idx_m >= 10).to(torch.float32))
-        self.register_buffer("mask_dn_10", (idx_m < (M - 10)).to(torch.float32))
-        self.register_buffer("mask_up_17", (idx_m >= 17).to(torch.float32))
-        self.register_buffer("mask_dn_17", (idx_m < (M - 17)).to(torch.float32))
-        self.register_buffer("zone_low_120", (idx_m < 26).to(torch.float32))
+        self.register_buffer("prev_step_16", torch.tensor(-1, dtype=torch.long))
+        self.register_buffer("latched_note_hz", torch.tensor(220.0))
+        self.register_buffer("latched_accent", torch.tensor(0.0))
+        self.register_buffer("latched_bass_mul", torch.tensor(1.0))
+        self.register_buffer("lead_freq_cur", torch.tensor(220.0))
 
-        g_centers_4 = (torch.arange(G_DELTA_SLOTS, dtype=torch.float32) + 0.5) / float(G_DELTA_SLOTS)
-        l_centers_8 = (torch.arange(L_THETA_SLOTS, dtype=torch.float32) + 0.5) / float(L_THETA_SLOTS)
-        self.register_buffer("g_centers_4", g_centers_4)
-        self.register_buffer("l_centers_8", l_centers_8)
-
-        k_32, b_32, s_32 = make_style_priors_flat32(self.style)
-        self.register_buffer("prior_kick_32", k_32)
-        self.register_buffer("prior_bass_32", b_32)
-        self.register_buffer("prior_snare_32", s_32)
-        self.register_buffer("bass_intervals_6", torch.tensor([1.0, 1.0, 1.05946, 1.33484, 1.49831, 2.0]))
-
-        self.register_buffer("smooth_k_main", torch.tensor(1.0))
-        self.register_buffer("smooth_k_decay", torch.tensor(52.0))
-        self.register_buffer("smooth_k_sweep", torch.tensor(210.0))
-        self.register_buffer("smooth_b_vel", torch.tensor(0.95))
-        self.register_buffer("smooth_b_mult", torch.tensor(1.0))
-        self.register_buffer("smooth_acid_cut", torch.tensor(0.85))
-
-        # Independent continuous Delta and Theta audio phase clocks (NO 4:1 lock!)
         self.register_buffer("aud_dl_bar_4", torch.tensor(0.0))
-        self.register_buffer("aud_th_cycle_1", torch.tensor(0.0))
-        self.register_buffer("smooth_dl_hz", torch.tensor(2.00))
-        self.register_buffer("smooth_th_hz", torch.tensor(5.20))
-        self.register_buffer("bass_phase", torch.tensor(0.0))
-        self.register_buffer("f_root_smooth", torch.tensor(52.0))
+        self.register_buffer("aud_th_phase_01", torch.tensor(0.0))
+        self.register_buffer("smooth_dl_hz", torch.tensor(float(emu_bpm) / 60.0))
+        self.register_buffer("smooth_th_hz", torch.tensor(float(emu_bpm) / 30.0))
         self.register_buffer("ping_pulse_gpu", torch.tensor(0.0))
 
+        self.register_buffer("f_root_smooth", torch.tensor(55.0))
+        self.register_buffer("lead_phase", torch.tensor(0.0))
+        self.register_buffer("lead_mod_phase", torch.tensor(0.0))
+        self.register_buffer("word_phases_4", torch.zeros(4))
+        self.register_buffer("word_detune_4", torch.zeros(4))
+        self.register_buffer("word_freqs_4", torch.tensor([110.0, 165.0, 220.0, 275.0]))
+        self.register_buffer("rip_shimmer_phase", torch.tensor(0.0))
+        self.register_buffer("rip_shimmer_env", torch.tensor(0.0))
         self.register_buffer("aud_fast_env", torch.tensor(0.02))
         self.register_buffer("aud_slow_env", torch.tensor(0.02))
         self.register_buffer("audio_onset_gpu", torch.tensor(0.0))
-
-        self.register_buffer("g_spec_ema_120", torch.zeros(M))
         self.register_buffer("g_energy_ema", torch.tensor(0.01))
         self.register_buffer("g_onset_env", torch.tensor(0.0))
 
         self.register_buffer("t_idx_0_N", torch.arange(N, dtype=torch.float32))
         self.register_buffer("t_idx_1_N", torch.arange(1, N + 1, dtype=torch.float32))
+        self.register_buffer("t_idx_0_N_long", torch.arange(N, dtype=torch.long))
         self.register_buffer("pluck_counter_gpu", torch.zeros(1))
-
         self.register_buffer("static_x_aud", torch.zeros(N, dtype=torch.float32))
         self.register_buffer("static_out_stereo", torch.zeros((N, 2), dtype=torch.float32))
-        self.register_buffer("static_stats_38", torch.zeros(NUM_TELEMETRY, dtype=torch.float32))
+        self.register_buffer("static_stats_64", torch.zeros(NUM_TELEMETRY, dtype=torch.float32))
+        self.register_buffer("static_ch_rms_16", torch.zeros(NUM_CHANNELS, dtype=torch.float32))
 
         use_pin = (self.device.type == "cuda")
         self.host_in_pin = torch.zeros(N, dtype=torch.float32, pin_memory=use_pin)
         self.host_out_pin = torch.zeros((N, 2), dtype=torch.float32, pin_memory=use_pin)
         self.host_stats_pin = torch.zeros(NUM_TELEMETRY, dtype=torch.float32, pin_memory=use_pin)
-
+        self.host_ch_rms_pin = torch.zeros(NUM_CHANNELS, dtype=torch.float32, pin_memory=use_pin)
         self.to(self.device)
+
+    @torch.no_grad()
+    def set_eeg_mix(self, mix_val: float) -> float:
+        v = float(max(0.0, min(1.0, mix_val)))
+        self.eeg_mix_gpu.fill_(v)
+        return v
+
+    @torch.no_grad()
+    def set_stochastic(self, stoch_val: float) -> float:
+        v = float(max(0.0, min(1.0, stoch_val)))
+        self.stochastic_gpu.fill_(v)
+        return v
+
+    @torch.no_grad()
+    def set_mastery_slider(self, mastery_01: float) -> tuple[float, float]:
+        """Single macro-slider: 0.0 = Pure Sim WM Psytrance, 1.0 = 100% Brain WM + 0% Stochastic."""
+        m = float(max(0.0, min(1.0, mastery_01)))
+        return self.set_eeg_mix(m), self.set_stochastic(1.0 - m)
 
     @torch.no_grad()
     def synth_test_guitar_pluck_gpu(self) -> torch.Tensor:
@@ -162,372 +222,346 @@ class GPUCoherentNeuroPedal(nn.Module):
         t = (self.pluck_counter_gpu + self.t_idx_0_N) / float(self.audio_fs)
         self.pluck_counter_gpu.add_(float(N)).remainder_(float(self.audio_fs * 600))
         step = (t / 1.2).floor()
-        local_t = t - step * 1.2
-        env = torch.exp(-local_t * 3.8)
+        lt = t - step * 1.2
         idx = step.remainder(4.0)
         f0 = torch.where(idx < 0.5, 82.41, torch.where(idx < 1.5, 98.0, torch.where(idx < 2.5, 110.0, 123.47)))
-        sig = (
-            torch.sin(2.0 * math.pi * f0 * local_t) * 0.55
-            + torch.sin(2.0 * math.pi * 2.0 * f0 * local_t) * 0.30 * torch.exp(-local_t * 5.0)
-            + torch.sin(2.0 * math.pi * 3.0 * f0 * local_t) * 0.18 * torch.exp(-local_t * 7.5)
-        )
-        return sig * env * 0.65
+        return (torch.sin(2.0 * math.pi * f0 * lt) * 0.55 + torch.sin(4.0 * math.pi * f0 * lt) * 0.30 * torch.exp(-lt * 5.0)) * torch.exp(-lt * 3.8) * 0.65
 
     @torch.no_grad()
-    def _advance_independent_delta_theta_clocks_gpu(self, core: CanonicalJEPAWMCore):
-        """
-        Advances Delta and Theta at their TRUE independent cortical frequencies
-        and mirrors the full joint 32-cell (4 Delta x 8 Theta) x 120-D tensors.
-        """
-        N = self.block_size
-        inv_fs = 1.0 / float(self.audio_fs)
+    def _step_blended_working_memory_gpu(self, core: CanonicalJEPAWMCore):
+        N, inv_fs = self.block_size, 1.0 / float(self.audio_fs)
+        a = self.eeg_mix_gpu.clamp(0.0, 1.0)
+        s_stoch = self.stochastic_gpu.clamp(0.0, 1.0)
+        emu = self.emulator
+        emu.step_block_gpu()
 
-        self.aud_s_state.lerp_(core.s_state_120, 0.12)
-        self.aud_M_bar_6x32x120.lerp_(core.M_bar_6xGxLx120.reshape(NUM_BANDS, 32, NUM_PAIRS), 0.15)
-        self.aud_M_word_32x120.lerp_(core.M_word_GxLx120.reshape(32, NUM_PAIRS), 0.15)
-        self.aud_burst_z.lerp_(core.burst_z_120, 0.15)
-        self.aud_gate_120.lerp_(core.gate_in_120, 0.12)
-        self.aud_clear_120.lerp_(core.clear_out_120, 0.12)
-        self.aud_prosp_120.lerp_(core.prosp_120, 0.12)
+        # 1. Extract Full-Band Live EEG Working Memory & Apply SIGReg Online Isotropic Whitening
+        # Eliminates static electrode impedance DC offsets so every Hodge mode is 100% steerable!
+        w_g_e, w_l_e = core.w_delta_G, core.w_theta_L
+        eeg_uG_raw = core.M_word_GxLx120.mean(dim=1)
+        eeg_z_now_raw = (
+            torch.einsum("g,l,gld->d", w_g_e, w_l_e, core.M_content_GxLx120)
+            + 0.30 * core.C_bands_6x120[1]
+            + 0.25 * core.C_bands_6x120[2]
+            + 0.35 * core.C_bands_6x120[3]
+            + 0.35 * core.C_bands_6x120[4]
+        )
+        eeg_z_next_raw = torch.einsum("g,l,gld->d", w_g_e, torch.roll(w_l_e, 1, 0), core.M_content_GxLx120) + 0.35 * core.C_bands_6x120[3]
+        eeg_z_past_raw = torch.einsum("g,l,gld->d", w_g_e, torch.roll(w_l_e, -1, 0), core.M_content_GxLx120) + 0.35 * core.C_bands_6x120[4]
 
-        self.smooth_dl_hz.lerp_(core.dl_freq_hz.clamp(1.15, 3.10), 0.004 * core.R_delta)
-        self.smooth_th_hz.lerp_(core.th_freq_hz.clamp(3.50, 8.80), 0.006 * core.R_theta)
+        dz_now = eeg_z_now_raw - self.eeg_z_mean_120
+        self.eeg_z_mean_120.add_(dz_now, alpha=0.004)
+        self.eeg_z_var_120.lerp_(dz_now * dz_now + 1e-6, 0.004)
+        inv_std_120 = torch.rsqrt(self.eeg_z_var_120 + 1e-4)
 
-        cur_dl_01 = self.aud_dl_bar_4.remainder(1.0)
-        err_dl = (core.dl_phase_01 - cur_dl_01 + 0.5).remainder(1.0) - 0.5
-        err_th = (core.th_phase_01 - self.aud_th_cycle_1 + 0.5).remainder(1.0) - 0.5
+        eeg_z_now = (dz_now * inv_std_120).clamp(-3.0, 3.0)
+        eeg_z_next = ((eeg_z_next_raw - self.eeg_z_mean_120) * inv_std_120).clamp(-3.0, 3.0)
+        eeg_z_past = ((eeg_z_past_raw - self.eeg_z_mean_120) * inv_std_120).clamp(-3.0, 3.0)
+        eeg_uG = ((eeg_uG_raw - self.eeg_z_mean_120.unsqueeze(0)) * inv_std_120.unsqueeze(0)).clamp(-3.0, 3.0)
 
-        base_dl_step = self.smooth_dl_hz * inv_fs
-        base_th_step = self.smooth_th_hz * inv_fs
+        # Latent SNR (D'Agostino et al. 2026): structured slow trajectory variance vs fast step noise
+        self.eeg_z_fast_120.lerp_(eeg_z_now, 0.15)
+        sig_e = (self.eeg_z_fast_120 * self.eeg_z_fast_120).mean()
+        noi_e = ((eeg_z_now - self.eeg_z_fast_120) ** 2).mean() + 1e-5
+        self.latent_snr_gpu.lerp_((sig_e / noi_e).clamp(0.0, 20.0), 0.03)
 
-        eff_dl_step = (base_dl_step * (1.0 + 0.08 * core.R_delta * err_dl)).clamp(base_dl_step * 0.85, base_dl_step * 1.18)
-        eff_th_step = (base_th_step * (1.0 + 0.10 * core.R_theta * err_th)).clamp(base_th_step * 0.85, base_th_step * 1.18)
+        wb = core.wave_vec_6x2[2]
+        eeg_bdir = wb * torch.rsqrt((wb * wb).sum() + 1e-8)
 
-        bar_p4 = (self.aud_dl_bar_4 + eff_dl_step * self.t_idx_0_N).remainder(float(G_DELTA_SLOTS))
+        # Equal-authority spherical blending on S^119 (1:1 parity between Sim WM and Real Brain WM!)
+        self.mix_C_6x120.lerp_(sblend_norm_preserving(emu.C_6x120, core.C_bands_6x120, a), 0.14)
+        self.mix_word_4x8x120.lerp_(sblend_norm_preserving(emu.M_word_4x8x120, core.M_word_GxLx120, a), 0.12)
+        self.mix_uG_4x120.lerp_(sblend_norm_preserving(emu.u_G_4x120, eeg_uG, a), 0.10)
+        self.mix_z_now_120.lerp_(sblend_norm_preserving(emu.z_now_120, eeg_z_now, a), 0.25)
+        self.mix_z_next_120.lerp_(sblend_norm_preserving(emu.z_next_120, eeg_z_next, a), 0.25)
+        self.mix_z_past_120.lerp_(sblend_norm_preserving(emu.z_past_120, eeg_z_past, a), 0.25)
+        self.mix_sens_120.lerp_(sblend_norm_preserving(emu.sens_novelty_120, core.sens_novelty_120, a), 0.25)
+
+        bd = (1.0 - a) * emu.beta_dir_2 + a * eeg_bdir
+        self.mix_beta_dir_2.lerp_(bd * torch.rsqrt((bd * bd).sum() + 1e-8), 0.05)
+        self.mix_gate_120.lerp_((1.0 - a) * emu.gate_in_120 + a * core.gate_in_120, 0.25)
+        self.mix_clear_120.lerp_((1.0 - a) * emu.clear_out_120 + a * core.clear_out_120, 0.08)
+        self.mix_prosp_120.lerp_((1.0 - a) * emu.prosp_120 + a * core.prosp_120, 0.08)
+        self.mix_burst_120.lerp_((1.0 - a) * emu.burst_z_120 + a * core.burst_z_120, 0.20)
+        self.mix_tau_ms.lerp_((1.0 - a) * emu.int_tau_ms + a * core.int_tau_ms, 0.05)
+
+        sm = sblend_norm_preserving(emu.z_now_120, core.s_state_120, a)
+        self.aud_s_state.lerp_(sm * torch.rsqrt((sm * sm).sum() + 1e-6), 0.10)
+
+        # 2. Blended High-Frequency Working Memory Innovation Vector z_wm_120
+        raw_wm_micro = (
+            self.mix_C_6x120[4] * 0.40
+            + self.mix_C_6x120[5] * 0.30
+            + self.mix_C_6x120[3] * 0.15
+            + self.mix_sens_120 * 0.15
+        )
+        self.wm_hf_120.copy_(
+            self.mix_C_6x120[4] + 0.65 * self.mix_burst_120 + 0.85 * self.mix_sens_120 + 0.35 * self.mix_z_now_120
+        )
+        self.smooth_wm_drift_120.lerp_(raw_wm_micro, 0.02)
+        dyn_wm = raw_wm_micro - self.smooth_wm_drift_120 * 0.85
+        z_wm = (dyn_wm - dyn_wm.mean()) * torch.rsqrt(dyn_wm.var(unbiased=False) + 1e-5)
+        self.z_wm_120.copy_(z_wm.clamp(-3.0, 3.0))
+
+        self.prng_state_120.copy_(torch.sin(self.prng_state_120 * 12345.6789 + 0.98765))
+        z_st = (self.prng_state_120 - self.prng_state_120.mean()) * torch.rsqrt(self.prng_state_120.var(unbiased=False) + 1e-5)
+        self.z_stoch_120.copy_(z_st)
+
+        norm_s = torch.rsqrt(s_stoch * s_stoch + (1.0 - s_stoch) * (1.0 - s_stoch) + 1e-8)
+        self.z_drive_120.copy_((s_stoch * self.z_stoch_120 + (1.0 - s_stoch) * self.z_wm_120) * norm_s)
+
+        # 3. Effective Dimensionality D_eff (Participation Ratio of 32x120 WM Manifold)
+        Xc = self.mix_word_4x8x120.reshape(32, NUM_PAIRS)
+        Xc = Xc - Xc.mean(dim=0, keepdim=True)
+        G32 = torch.mm(Xc, Xc.T)
+        tr_g = torch.diagonal(G32).sum().clamp(min=1e-6)
+        self.d_eff_wm.lerp_(((tr_g * tr_g) / ((G32 * G32).sum() + 1e-8)).clamp(1.0, 32.0), 0.05)
+
+        # 4. Confidence-Weighted Kuramoto Tempo Lock (no artificial 3.7 Hz Theta clamp!)
+        a_tempo_dl = a * (core.R_delta * core.R_delta).clamp(0.0, 1.0)
+        a_tempo_th = a * (core.R_theta * core.R_theta).clamp(0.0, 1.0)
+        self.smooth_dl_hz.lerp_((1.0 - a_tempo_dl) * emu.dl_hz + a_tempo_dl * core.dl_freq_hz.clamp(1.85, 2.55), 0.02)
+        self.smooth_th_hz.lerp_((1.0 - a_tempo_th) * (self.smooth_dl_hz * 2.0) + a_tempo_th * (self.smooth_dl_hz * 2.0), 0.03)
+
+        dl_pull = (1.0 - a) * 0.25 * torch.sin((emu.bar_phase_4 - self.aud_dl_bar_4) * (0.5 * math.pi)) + a * (0.12 * core.R_delta) * torch.sin((core.dl_phase_01 - self.aud_dl_bar_4.remainder(1.0)) * (2.0 * math.pi))
+        th_pull = (1.0 - a) * 0.30 * torch.sin((emu.th_phase_01 - self.aud_th_phase_01) * (2.0 * math.pi)) + a * (0.15 * core.R_theta) * torch.sin((core.th_phase_01 - self.aud_th_phase_01) * (2.0 * math.pi))
+
+        dl_step, th_step = self.smooth_dl_hz * inv_fs, self.smooth_th_hz * inv_fs
+        bar_p4 = (self.aud_dl_bar_4 + dl_step * self.t_idx_0_N).remainder(4.0)
         dl_p = bar_p4.remainder(1.0)
-        th_p = (self.aud_th_cycle_1 + eff_th_step * self.t_idx_0_N).remainder(1.0)
-
-        self.aud_dl_bar_4.copy_((self.aud_dl_bar_4 + eff_dl_step * float(N)).remainder(float(G_DELTA_SLOTS)))
-        self.aud_th_cycle_1.copy_((self.aud_th_cycle_1 + eff_th_step * float(N)).remainder(1.0))
-
+        th_p = (self.aud_th_phase_01 + th_step * self.t_idx_0_N).remainder(1.0)
+        self.aud_dl_bar_4.copy_((self.aud_dl_bar_4 + dl_step * float(N) + dl_pull * 0.04).remainder(4.0))
+        self.aud_th_phase_01.copy_((self.aud_th_phase_01 + th_step * float(N) + th_pull * 0.04).remainder(1.0))
         self.ping_pulse_gpu.copy_((dl_p[0] < 0.035).to(torch.float32))
-        return bar_p4, dl_p, th_p
+
+        gate = (1.0 - a) * 1.0 + a * torch.maximum(core.coherence_gate, self._min_gate_scalar)
+        return bar_p4, dl_p, th_p, gate
 
     @torch.no_grad()
-    def _render_direct_6x120d_wm_field(
-        self,
-        bar_p4: torch.Tensor,
-        th_p: torch.Tensor,
-        sidechain: torch.Tensor,
-        gate: torch.Tensor,
-        core: CanonicalJEPAWMCore,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        True Joint 2D Toroidal (g_Delta, l_Theta) Concept Stream Sonification (ZERO Echo Buffer!):
-        1. Computes the exact joint 2D kernel W_32xN(g, l) = w_g(g) * w_l(l) on the 4x8 torus.
-        2. Reads the current concept z_now(g, l) AND its 4 topological neighbors on the 2D torus:
-           - z_th_prev(g, l-1): previous Theta syllable on the current Delta word (FastG trace)
-           - z_th_next(g, l+1): next Theta syllable on the current Delta word (SlowG lookahead)
-           - z_dl_prev(g-1, l): same Theta syllable on the PREVIOUS Delta word (2D cross-word link!)
-        3. Sonifies:
-           - Intra-word syllable kinematic flow v_theta = z_th_next - z_th_prev (continuous FM glide!)
-           - Cross-word concept bridge on the same Theta phase (z_now * z_dl_prev -> harmonic locking!)
-        """
-        # 1. Exact Joint 2D Toroidal Kernel W_32xN = w_g[4, N] (x) w_l[8, N] -> [32, N]
-        d_g = ((bar_p4[None, :] / float(G_DELTA_SLOTS)) - self.g_centers_4[:, None] + 0.5).remainder(1.0) - 0.5
-        d_l = (th_p[None, :] - self.l_centers_8[:, None] + 0.5).remainder(1.0) - 0.5
-        w_g_4xN = torch.softmax(-26.0 * (d_g * d_g), dim=0)
-        w_l_8xN = torch.softmax(-42.0 * (d_l * d_l), dim=0)
-        W_now_32xN = (w_g_4xN[:, None, :] * w_l_8xN[None, :, :]).reshape(32, self.block_size)
+    def _render_pro_dj_psytrance_gpu(self, bar_p4, dl_p, th_p, gate, with_kick_bass: bool = True):
+        N, inv_fs = self.block_size, 1.0 / float(self.audio_fs)
+        z_now, C6, z_drv = self.mix_z_now_120, self.mix_C_6x120, self.z_drive_120
+        u_now = z_now * torch.rsqrt((z_now * z_now).sum() + 1e-6)
+        self.osc_env_120.lerp_(u_now.abs() * 14.0 + self.mix_burst_120 * 0.9, 0.18)
 
-        # Shifted 2D kernels for topological neighbors on the (Delta x Theta) torus
-        W_th_prev_32xN = W_now_32xN.index_select(0, self.idx_th_prev_32)  # (g, l-1)
-        W_th_next_32xN = W_now_32xN.index_select(0, self.idx_th_next_32)  # (g, l+1)
-        W_dl_prev_32xN = W_now_32xN.index_select(0, self.idx_dl_prev_32)  # (g-1, l)
+        # 1. Hodge Embedding + Innovation z_drive -> Slow-Smoothed DJ Macro Config
+        g_now = torch.mv(self.U_grad_15x120, z_now)
+        self.last_g_now_15.copy_(g_now)
+        c_curl = torch.mv(self.U_curl_105x120, C6[4] + z_now + 0.25 * z_drv)
+        g_words = torch.mm(self.mix_uG_4x120, self.U_grad_15x120.T)
 
-        M_bar = self.aud_M_bar_6x32x120  # [6, 32, 120]
-        M_word_T = self.aud_M_word_32x120.T.contiguous()  # [120, 32]
+        curl_e8 = torch.sqrt(torch.mv(self.curl_grp_8x105, c_curl * c_curl) + 1e-7)
+        curl_s8 = torch.mv(self.curl_grp_8x105, c_curl)
+        self.dj_curl_e8.lerp_(curl_e8, 0.015)
+        self.dj_curl_s8.lerp_(curl_s8, 0.015)
 
-        # 2. Sample-accurate 120-D concept trajectories on the 2D Torus [120, N]
-        z_now_120xN     = torch.mm(M_word_T, W_now_32xN)      # Current concept at (g, l)
-        z_th_prev_120xN = torch.mm(M_word_T, W_th_prev_32xN)  # Previous syllable (g, l-1)
-        z_th_next_120xN = torch.mm(M_word_T, W_th_next_32xN)  # Next syllable (g, l+1)
-        z_dl_prev_120xN = torch.mm(M_word_T, W_dl_prev_32xN)  # Same syllable on previous Delta word (g-1, l)
+        step_16_now = (bar_p4[0] * 4.0).floor().to(torch.long).remainder(16)
+        is_new_step = (step_16_now != self.prev_step_16).to(torch.float32)
+        self.prev_step_16.copy_(step_16_now)
 
-        # Band-specific 120-D slices at the current 2D toroidal coordinate (g, l)
-        w_32_mean = W_now_32xN.mean(dim=1)                     # [32]
-        w_dl_prev_mean = W_dl_prev_32xN.mean(dim=1)            # [32]
-        W_now_6x120 = torch.einsum("s,bsd->bd", w_32_mean, M_bar)          # [6, 120]
-        W_dl_prev_6x120 = torch.einsum("s,bsd->bd", w_dl_prev_mean, M_bar) # [6, 120] at (g-1, l)
-
-        w_dl_120  = W_now_6x120[0]
-        w_th_120  = W_now_6x120[1]
-        w_ab_120  = W_now_6x120[2]
-        w_sg_120  = W_now_6x120[3]
-        w_fg_120  = W_now_6x120[4]
-        w_rip_120 = W_now_6x120[5]
-
-        # 3. DYNAMICAL FLOW VECTORS BETWEEN THETAS & DELTAS (Replaces Artificial Echo!)
-        # (a) Intra-word syllable flow: prospective SlowG (l+1) minus retrospective FastG (l-1)
-        v_theta_flow_120xN = z_th_next_120xN - z_th_prev_120xN
-        # Prospective/retrospective interpolation controlled per-dipole by SlowG vs FastG (prosp_120)
-        p_prosp_col = (0.5 * (1.0 + self.aud_prosp_120))[:, None]
-        z_syllable_bridge_120xN = (1.0 - p_prosp_col) * z_th_prev_120xN + p_prosp_col * z_th_next_120xN
-
-        # (b) Cross-word Delta bridge at the SAME Theta phase: (g, l) <-> (g-1, l)
-        v_delta_flow_120xN = z_now_120xN - z_dl_prev_120xN
-        # Invariant concept persistence across Delta words (high when the same dipole pattern repeats on the same Theta phase!)
-        cross_delta_lock_120 = (W_now_6x120[3] * W_dl_prev_6x120[3] + W_now_6x120[4] * W_dl_prev_6x120[4]).clamp(-1.0, 1.0)
-        cross_theta_lock_120 = (z_now_120xN.mean(dim=1) * z_th_prev_120xN.mean(dim=1)).clamp(-1.0, 1.0)
-
-        # 4. 120-D Harmonic Meaning Lattice (5ths +-10 & Octaves +-17 bridged across (g, l) and (g-1, l)!)
-        gamma_joint_120 = 0.50 * (w_fg_120 + w_sg_120) + 0.35 * (W_dl_prev_6x120[3] + W_dl_prev_6x120[4])
-        g_up10 = torch.roll(gamma_joint_120, shifts=10, dims=0) * self.mask_up_10
-        g_dn10 = torch.roll(gamma_joint_120, shifts=-10, dims=0) * self.mask_dn_10
-        g_up17 = torch.roll(gamma_joint_120, shifts=17, dims=0) * self.mask_up_17
-        g_dn17 = torch.roll(gamma_joint_120, shifts=-17, dims=0) * self.mask_dn_17
-
-        meaning_resonance_120 = (
-            w_ab_120.abs() * (0.45 * (g_up10 + g_dn10).abs() + 0.35 * (g_up17 + g_dn17).abs())
-            + torch.relu(cross_delta_lock_120) * 0.85
-            + torch.relu(cross_theta_lock_120) * 0.65
+        # 2. 32-Band Orthonormal Spectral Noise Basis (Stochastic <-> 100% Deterministic 120-D WM!)
+        noise_L_N, noise_R_N, note_drive_8, micro_drift_8 = self.stoch_basis.sample_step_and_synthesize_noise_gpu(
+            wm_highfreq_120=self.wm_hf_120,
+            wm_syll_g8=g_now[5:13],
+            wm_curl_s8=self.dj_curl_s8,
+            is_new_step=is_new_step,
+            stochastic_t=self.stochastic_gpu,
         )
 
-        # 5. 120-D Modal Envelope: sustained naturally when a concept bridges across Thetas or Deltas!
-        raw_120 = (
-            z_now_120xN.abs().mean(dim=1) * 0.45
-            + z_syllable_bridge_120xN.abs().mean(dim=1) * 0.30
-            + z_dl_prev_120xN.abs().mean(dim=1) * 0.25
-            + meaning_resonance_120 * 0.55
-            + (self.aud_burst_z + w_rip_120.abs()) * 0.40
-        ) * (0.30 + 0.70 * self.aud_gate_120) * (1.0 - 0.40 * self.aud_clear_120)
+        gate_lvl = self.mix_gate_120.mean()
+        prosp_lvl = self.mix_prosp_120.mean()
+        self.dj_clear_smooth.lerp_(self.mix_clear_120.mean(), 0.04)
+        tau_n = ((self.mix_tau_ms - 25.0) / 70.0).clamp(0.0, 1.0)
 
-        if self.mode == "psytrance":
-            raw_120 = raw_120 * (1.0 - self.zone_low_120)
-        rel_120 = raw_120 / (raw_120.mean() + 1e-4)
-        sparse_120 = torch.pow(torch.relu(rel_120 - 1.22), 2.4).clamp(0.0, 5.0)
-        # Adaptive persistence: modes that lock across Delta words decay slower (natural neural sustain!)
-        sustain_alpha_120 = (0.22 - 0.12 * torch.relu(cross_delta_lock_120)).clamp(0.08, 0.24)
-        self.osc_env_120.add_((sparse_120 - self.osc_env_120) * sustain_alpha_120)
-
-        # 6. Continuous Dynamical Pitch Glide (v_theta & v_delta steer instantaneous frequency!)
-        v_th_mean_120 = v_theta_flow_120xN.mean(dim=1)
-        v_dl_mean_120 = v_delta_flow_120xN.mean(dim=1)
-        glide_120 = ((v_th_mean_120 * 0.65 + v_dl_mean_120 * 0.35) * 0.045).clamp(-0.07, 0.07)
-        inc_car_120 = self.w_modes_120 * (1.0 + glide_120)
-        # Modulator locks to 3/2 fifth when cross-Delta or Theta link is positive
-        inc_mod_120 = self.w_modes_120 * (1.0 + 0.5 * ((cross_delta_lock_120 + w_th_120) > 0.12).to(torch.float32))
-
-        ph_car = (self.osc_phases_120[:, None] + inc_car_120[:, None] * self.t_idx_1_N[None, :]).remainder(2.0 * math.pi)
-        ph_mod = (self.mod_phases_120[:, None] + inc_mod_120[:, None] * self.t_idx_1_N[None, :]).remainder(2.0 * math.pi)
-        self.osc_phases_120.copy_(ph_car[:, -1])
-        self.mod_phases_120.copy_(ph_mod[:, -1])
-
-        # Continuous 2D Toroidal Contour: blends current syllable with next/prev syllable & prev Delta word
-        torus_contour_120xN = (
-            0.35
-            + 1.15 * z_now_120xN.abs()
-            + 0.70 * z_syllable_bridge_120xN.abs()
-            + 0.55 * (z_now_120xN * z_dl_prev_120xN).abs()
-        ).clamp(0.2, 2.7)
-
-        # Phase modulation trajectories:
-        # - mod_theta_120xN links adjacent Theta syllables (l-1 -> l -> l+1)
-        # - mod_delta_120xN links the same Theta phase across adjacent Delta words ((g-1, l) -> (g, l))
-        fm_index_120xN = (
-            (0.30 + 1.25 * w_sg_120.abs() + 0.95 * meaning_resonance_120)[:, None]
-            * (0.45 + 0.55 * z_syllable_bridge_120xN.abs())
-        ).clamp(0.1, 2.8)
-        rip_crystal_120 = (0.15 + 0.95 * (w_rip_120.abs() + self.aud_burst_z * 0.5)).clamp(0.1, 1.8)[:, None]
-
-        mod_sig_120xN = (
-            torch.sin(ph_mod + z_syllable_bridge_120xN * 1.8 + v_theta_flow_120xN * 1.4)
-            + 0.45 * torch.sin(ph_mod - z_dl_prev_120xN * 2.1)
-        ) * fm_index_120xN
-
-        waves_120xN = (
-            torch.sin(ph_car + mod_sig_120xN) * 0.66
-            + torch.sin(2.0 * ph_car + z_dl_prev_120xN * 2.2) * (0.34 * rip_crystal_120)
-            + torch.sin(3.0 * ph_car - v_theta_flow_120xN * 2.0) * (0.22 * rip_crystal_120 * rip_crystal_120)
+        self.dj_acid_fc.lerp_(
+            (380.0 + 4200.0 * torch.sigmoid(g_now[1] * 2.8 + self.dj_curl_e8[0] * 2.2 + micro_drift_8[0] * 0.45 - 0.2)).clamp(280.0, 5600.0),
+            0.025,
         )
+        self.dj_acid_q.lerp_((1.8 + 2.4 * tau_n + 1.1 * self.dj_curl_e8[2] + 0.4 * micro_drift_8[2].abs()).clamp(1.6, 4.8), 0.025)
+        self.dj_bass_bite.lerp_((620.0 + 1450.0 * torch.sigmoid(g_now[2] * 2.5 + self.dj_curl_e8[3] * 2.0 + micro_drift_8[3] * 0.4)).clamp(480.0, 2200.0), 0.025)
 
-        voiced_120xN = waves_120xN * torus_contour_120xN * sidechain[None, :]
+        # 3. STEP-LATCHED 16TH-NOTE SEQUENCER WITH ORTHOGONAL SYLLABLE SALIENCE GATING
+        raw_sal = g_now[14] + 0.50 * g_now[0]
+        d_sal = raw_sal - self.syll_salience_ema
+        self.syll_salience_ema.add_(d_sal * 0.04)
+        self.syll_salience_var.lerp_(d_sal * d_sal, 0.04)
+        sal_z = (d_sal * torch.rsqrt(self.syll_salience_var + 0.01)).clamp(-3.0, 3.0)
+        self.last_sal_z.copy_(sal_z)
+        brain_step_gate = torch.sigmoid((sal_z - 0.05) * 3.2) * (0.35 + 0.65 * gate_lvl)
+        eff_step_gate = (1.0 - self.eeg_mix_gpu) * gate_lvl + self.eeg_mix_gpu * brain_step_gate
 
-        # 7. 120-D Spatial Stereo Trajectory: moves across stereo space with v_theta and v_delta
-        pan_120 = (
-            self.aud_s_state * 2.2
-            + v_th_mean_120 * 1.8
-            + v_dl_mean_120 * 1.4
-            + core.ux_120 * float(NUM_PAIRS) * 0.40
-        ).clamp(-1.0, 1.0)
-        pan_r, pan_l = 0.5 * (1.0 + pan_120), 0.5 * (1.0 - pan_120)
+        step_scores_8 = g_now[5:13] * 2.4 + note_drive_8 * (0.45 + 0.45 * self.stochastic_gpu)
+        deg_idx = torch.argmax(step_scores_8)
+        deg_ratio = self.phrygian_8.index_select(0, deg_idx.view(1)).squeeze(0)
+        oct_reg = torch.where(prosp_lvl + 0.25 * micro_drift_8[5] > 0.30, 8.0, 4.0)
+        cand_hz = (self.f_root_smooth * oct_reg * deg_ratio).clamp(165.0, 1100.0)
+        cand_acc = torch.where(eff_step_gate > 0.26, ((eff_step_gate - 0.22) / 0.78).clamp(0.25, 1.0), torch.zeros_like(eff_step_gate))
+        b_score = g_now[13] * 1.8 + 0.20 * z_drv[42]
+        cand_bmul = torch.where(b_score > 0.35, 1.06667, torch.where(b_score < -0.35, 2.0, 1.0))
 
-        norm_g = (0.36 * gate) / (self.osc_env_120.sum().sqrt() + 0.70)
-        W_2x120 = torch.stack([self.osc_env_120 * pan_l * norm_g, self.osc_env_120 * pan_r * norm_g], dim=0)
-        lr = torch.mm(W_2x120, voiced_120xN)
+        self.latched_note_hz.copy_(self.latched_note_hz * (1.0 - is_new_step) + cand_hz * is_new_step)
+        self.latched_accent.copy_(self.latched_accent * (1.0 - is_new_step) + cand_acc * is_new_step)
+        self.latched_bass_mul.copy_(self.latched_bass_mul * (1.0 - is_new_step) + cand_bmul * is_new_step)
 
-        # Endogenous non-periodic acoustic flux for passive 16-ch TRF observer
-        lead_e = torch.sqrt((lr * lr).mean() + 1e-8)
-        self.aud_fast_env.lerp_(lead_e, 0.45)
-        self.aud_slow_env.lerp_(lead_e, 0.04)
+        slide_a = torch.where(prosp_lvl > 0.30, self._slide_slow, self._slide_fast)
+        self.lead_freq_cur.lerp_(self.latched_note_hz, slide_a)
+
+        # 4. DELTA KICK + PHASE-LOCKED THETA ROLLING 16TH BASS (Mono < 185 Hz)
+        dl_period = 1.0 / self.smooth_dl_hz.clamp(1.20, 3.00)
+        t_k = dl_p * dl_period
+        phi_k = 2.0 * math.pi * (self.f_root_smooth * t_k + (380.0 / 85.0) * (1.0 - torch.exp(-85.0 * t_k)))
+        k_env = (1.0 - torch.exp(-t_k * 750.0)) * torch.exp(-t_k * 15.0) * torch.sigmoid((0.215 - dl_p) * 70.0)
+        k_click = torch.sin(2.0 * math.pi * 2200.0 * t_k) * torch.exp(-t_k * 600.0) * 0.18
+        kick_drv = (1.0 - 0.92 * self.dj_clear_smooth).clamp(0.0, 1.0)
+        kick_N = (torch.sin(phi_k) + k_click) * k_env * (0.85 * kick_drv * gate)
+
+        th_sub_p = (th_p * 2.0).remainder(1.0)
+        sub_period = 0.5 / self.smooth_th_hz.clamp(3.20, 9.00)
+        t_b = th_sub_p * sub_period
+        duck_k = torch.sigmoid((dl_p - 0.22) * 75.0) * torch.sigmoid((0.985 - dl_p) * 90.0)
+        f_bass = (self.f_root_smooth * self.latched_bass_mul).clamp(48.0, 115.0)
+        ph_b = (2.0 * math.pi * f_bass * t_b).remainder(2.0 * math.pi)
+
+        b_env = (1.0 - torch.exp(-t_b * 900.0)) * torch.exp(-t_b * 13.5) * duck_k
+        fc_b = (135.0 + self.dj_bass_bite * torch.exp(-t_b * 28.0)).clamp(120.0, 2400.0)
+        rb = (self.harm_10[:, None] * f_bass) / fc_b[None, :]
+        bass_saw = (torch.sin(self.harm_10[:, None] * ph_b[None, :]) * (self.saw_amp_10[:, None] / (1.0 + rb ** 4))).sum(dim=0)
+        bass_sub = torch.sin(ph_b) * 0.62
+        bass_N = torch.tanh((bass_saw * 0.62 + bass_sub) * 1.18) * b_env * (0.72 * kick_drv * gate)
+        low_raw = (kick_N + bass_N) if with_kick_bass else (bass_sub * 0.35 * gate)
+
+        # 5. 32-BAND SPECTRAL NOISE BASIS + 16-OSCILLATOR 909 METALLIC MATRIX + BREAKDOWN RISER
+        ph_m16 = (self.metal_phases_16[:, None] + self.metal_inc_16[:, None] * self.t_idx_1_N[None, :]).remainder(2.0 * math.pi)
+        self.metal_phases_16.copy_(ph_m16[:, -1])
+        w_m16 = (0.45 + 0.55 * torch.tanh(z_drv[0:16])) * 0.16
+        fm_m16 = z_drv[16:32].clamp(-2.0, 2.0) * 1.6
+        ph_mod16 = torch.roll(ph_m16, shifts=5, dims=0)
+        metal_tex_N = (w_m16[:, None] * torch.sin(ph_m16 + fm_m16[:, None] * torch.sin(ph_mod16))).sum(dim=0)
+        metal_hp_N = metal_tex_N - torch.roll(metal_tex_N, 1) * 0.78
+
+        sens_lvl = torch.sqrt((self.mix_sens_120 ** 2).sum() * (1.0 / float(NUM_PAIRS)) + 1e-8)
+        t_off8 = (dl_p + 0.5).remainder(1.0) * dl_period
+        hat_open_decay = 22.0 + 35.0 * (1.0 - self.dj_curl_e8[4].clamp(0.0, 1.0))
+        riser_env = self.dj_clear_smooth * (0.25 + 0.75 * tau_n) * 0.30
+        h_env = (torch.exp(-t_off8 * hat_open_decay) * (0.34 * kick_drv) + torch.exp(-t_b * 65.0) * (sens_lvl * 0.48).clamp(0.0, 0.28) + riser_env) * gate
+        hat_L_N = (0.65 * noise_L_N + 0.35 * metal_hp_N) * h_env
+        hat_R_N = (0.65 * noise_R_N + 0.35 * metal_hp_N) * h_env
+
+        # 6. ANALOG TB-303 LATCHED ACID LEAD + DOTTED 3/16th STEREO PING-PONG DELAY
+        l_inc = self.lead_freq_cur * (2.0 * math.pi * inv_fs)
+        ph_l = (self.lead_phase + l_inc * self.t_idx_1_N).remainder(2.0 * math.pi)
+        ph_lm = (self.lead_mod_phase + (l_inc * 2.0) * self.t_idx_1_N).remainder(2.0 * math.pi)
+        self.lead_phase.copy_(ph_l[-1]); self.lead_mod_phase.copy_(ph_lm[-1])
+
+        acid_decay = (22.0 - 13.0 * tau_n).clamp(7.0, 24.0)
+        acid_env = (1.0 - torch.exp(-t_b * 650.0)) * torch.exp(-t_b * acid_decay) * self.latched_accent
+        fc_step = (self.dj_acid_fc * (0.45 + 1.35 * torch.exp(-t_b * 18.0))).clamp(220.0, 7500.0)
+        rl = (self.harm_14[:, None] * self.lead_freq_cur) / fc_step[None, :]
+        rl2 = rl * rl
+        h_303 = (1.0 / torch.sqrt((1.0 - rl2) ** 2 + rl2 / (self.dj_acid_q ** 2) + 0.08)) * (1.0 / (1.0 + 0.25 * rl2))
+        fm_bite = (0.05 + 0.38 * self.dj_curl_e8[1] + 0.12 * micro_drift_8[1].abs()).clamp(0.05, 0.60)
+        acid_dry = (
+            torch.sin(self.harm_14[:, None] * ph_l[None, :] + (torch.sin(ph_lm) * fm_bite)[None, :])
+            * (self.saw_amp_14[:, None] * h_303)
+        ).sum(dim=0)
+        acid_dry = torch.tanh(acid_dry * 0.72) * acid_env * (0.58 * gate)
+
+        acid_pan = torch.tanh(self.dj_curl_s8[6] * 2.0 + 0.35 * micro_drift_8[6]) * 0.55
+        dry_l = acid_dry * 0.5 * (1.0 - acid_pan)
+        dry_r = acid_dry * 0.5 * (1.0 + acid_pan)
+
+        d_len = (0.75 * float(self.audio_fs) / self.smooth_dl_hz.clamp(1.20, 3.00)).to(torch.long).clamp(256, DELAY_BUF_LEN - N - 1)
+        r_idx = (self.delay_ptr - d_len + self.t_idx_0_N_long).remainder(DELAY_BUF_LEN)
+        w_idx = (self.delay_ptr + self.t_idx_0_N_long).remainder(DELAY_BUF_LEN)
+        del_l = self.delay_buf_2xL[0].index_select(0, r_idx)
+        del_r = self.delay_buf_2xL[1].index_select(0, r_idx)
+        fb = (0.28 + 0.32 * tau_n + 0.14 * micro_drift_8[7].abs()).clamp(0.18, 0.68)
+        self.delay_buf_2xL[0].index_copy_(0, w_idx, dry_l + del_r * fb)
+        self.delay_buf_2xL[1].index_copy_(0, w_idx, dry_r + del_l * fb)
+        self.delay_ptr.copy_((self.delay_ptr + N).remainder(DELAY_BUF_LEN))
+
+        lead_l = dry_l + del_l * 0.58
+        lead_r = dry_r + del_r * 0.58
+
+        # 7. LUSH 4-WORD ORTHOGONAL ATMOSPHERIC PAD + 89.5 Hz CO-RIPPLE SPARKLE
+        w_shift = torch.tanh(g_words[:, 0] * 1.4) * 0.04
+        self.word_freqs_4.lerp_((self.f_root_smooth * 2.0 * self.word_harm_4 * (1.0 + w_shift)).clamp(95.0, 900.0), 0.008)
+        w_inc = self.word_freqs_4 * (2.0 * math.pi * inv_fs)
+        det_mul = 1.003 + 0.004 * micro_drift_8[4].abs().clamp(0.0, 1.0)
+        ph_w = (self.word_phases_4[:, None] + w_inc[:, None] * self.t_idx_1_N[None, :]).remainder(2.0 * math.pi)
+        ph_wd = (self.word_detune_4[:, None] + (w_inc * det_mul)[:, None] * self.t_idx_1_N[None, :]).remainder(2.0 * math.pi)
+        self.word_phases_4.copy_(ph_w[:, -1]); self.word_detune_4.copy_(ph_wd[:, -1])
+
+        we4 = torch.sqrt((g_words * g_words).sum(dim=1) + 1e-6)
+        pad_boost = 0.22 + 0.18 * tau_n + 0.22 * self.dj_clear_smooth
+        wg4 = (we4 / (we4.sum() + 1e-6)) * pad_boost
+        wp4 = torch.tanh(g_words[:, 1] * 1.8) * 0.78
+        ww = (torch.sin(ph_w) * 0.65 + torch.sin(ph_wd) * 0.35) * (0.55 + 0.45 * duck_k)[None, :]
+        pad_l = (ww * (wg4 * 0.5 * (1.0 - wp4))[:, None]).sum(dim=0) * gate
+        pad_r = (ww * (wg4 * 0.5 * (1.0 + wp4))[:, None]).sum(dim=0) * gate
+
+        rip_rms = torch.sqrt((self.mix_burst_120 ** 2).sum() * (1.0 / float(NUM_PAIRS)) + 1e-8)
+        self.rip_shimmer_env.lerp_(torch.relu(rip_rms - 0.15).clamp(0.0, 1.0), 0.14)
+        f_rip = (self.f_root_smooth * 32.0).clamp(1600.0, 6400.0)
+        ph_ra = (self.rip_shimmer_phase + (f_rip * 2.0 * math.pi * inv_fs) * self.t_idx_1_N).remainder(2.0 * math.pi)
+        self.rip_shimmer_phase.copy_(ph_ra[-1])
+        rip_air = (torch.sin(ph_ra) * 0.6 + torch.sin(ph_ra * 1.5) * 0.4) * self.rip_shimmer_env * (0.20 * gate)
+
+        xh = torch.stack([
+            lead_l + pad_l + hat_L_N * 0.85 + rip_air,
+            lead_r + pad_r + hat_R_N * 0.85 - rip_air,
+        ], dim=0)
+        ylp = torch.mm(xh, self.H_lp185_NxN.T) + self.high_hpf_lp_2[:, None] * self.A_lp185_N[None, :]
+        self.high_hpf_lp_2.copy_(ylp[:, -1])
+        h2 = xh - ylp
+        le = torch.sqrt((h2 * h2).sum() * (0.5 / float(N)) + 1e-8)
+        self.aud_fast_env.lerp_(le, 0.45); self.aud_slow_env.lerp_(le, 0.04)
         self.audio_onset_gpu.copy_((self.aud_fast_env - self.aud_slow_env) / (self.aud_slow_env + 1e-3))
-
-        return lr[0], lr[1]
+        return h2[0], h2[1], low_raw
 
     @torch.no_grad()
     def process_psytrance_gpu(self, core: CanonicalJEPAWMCore) -> torch.Tensor:
-        inv_fs = 1.0 / float(self.audio_fs)
-        bar_p4, dl_p, th_p = self._advance_independent_delta_theta_clocks_gpu(core)
-        gate = torch.maximum(core.coherence_gate, torch.tensor(self.min_gate, device=self.device))
-        assist = self.style_assist
-
-        # True Joint 2D Torus indexing: g_vec from Delta bar (0..3), l_vec from INDEPENDENT Theta phase (0..7)
-        g_vec = bar_p4.floor().to(torch.long).clamp(0, G_DELTA_SLOTS - 1)
-        l_vec = (th_p * float(L_THETA_SLOTS)).floor().to(torch.long).clamp(0, L_THETA_SLOTS - 1)
-        step_32 = (g_vec * L_THETA_SLOTS + l_vec).clamp(0, 31)
-        step0_1d = step_32[0:1]
-        prev_dl_step0_1d = (((g_vec[0:1] - 1) % G_DELTA_SLOTS) * L_THETA_SLOTS + l_vec[0:1]).clamp(0, 31)
-        g_main_1d = (g_vec[0:1] * L_THETA_SLOTS).clamp(0, 31)
-
-        M_flat32 = self.aud_M_bar_6x32x120
-
-        bk_raw = M_flat32[0, :, :24].abs().mean(dim=-1) * 0.55 + M_flat32[1, :, :24].abs().mean(dim=-1) * 0.45
-        bk_norm = (bk_raw / (bk_raw.mean() + 1e-4) - 0.55).clamp(0.0, 1.35)
-        eff_kick_32 = assist * self.prior_kick_32 + (1.0 - assist) * bk_norm
-
-        bb_raw = (M_flat32[1, :, :48].abs().mean(dim=-1) * 0.45
-                  + M_flat32[2, :, :48].abs().mean(dim=-1) * 0.30
-                  + M_flat32[3, :, :48].abs().mean(dim=-1) * 0.25)
-        bb_norm = (bb_raw / (bb_raw.mean() + 1e-4) - 0.45).clamp(0.0, 1.35)
-        eff_bass_32 = assist * self.prior_bass_32 + (1.0 - assist) * bb_norm
-
-        cur_6x120 = M_flat32.index_select(1, step0_1d).squeeze(1)
-        prev_dl_6x120 = M_flat32.index_select(1, prev_dl_step0_1d).squeeze(1)
-
-        low_b_w = torch.softmax(core.p_beta_120[:10].abs() * 6.0, dim=0)
-        f_root_target = (low_b_w * self.freqs_120[:10]).sum().clamp(48.0, 68.0)
-        self.f_root_smooth.lerp_(f_root_target, 0.012)
-
-        dl_period_sec = 1.0 / self.smooth_dl_hz.clamp(1.15, 3.10)
-        th_period_sec = 1.0 / self.smooth_th_hz.clamp(3.50, 8.80)
-
-        # A. Delta-Clocked Kick (anchored to true Delta cycle dl_p)
-        k_main_target = eff_kick_32.index_select(0, g_main_1d).squeeze(0).clamp(0.35, 1.25)
-        self.smooth_k_main.lerp_(k_main_target, 0.10)
-
-        k_dip_24 = cur_6x120[0, :24].abs()
-        self.smooth_k_decay.lerp_(48.0 + 16.0 * k_dip_24[8:16].mean(), 0.08)
-        self.smooth_k_sweep.lerp_(195.0 + 45.0 * k_dip_24[16:24].mean(), 0.08)
-
-        t_k = dl_p * dl_period_sec
-        phi_k = 2.0 * math.pi * (
-            self.f_root_smooth * t_k
-            + (self.smooth_k_sweep / self.smooth_k_decay) * (1.0 - torch.exp(-self.smooth_k_decay * t_k))
-        )
-        k_env = torch.exp(-t_k * 16.5) * (dl_p < 0.24).to(torch.float32) * self.smooth_k_main
-        kick_sig = torch.tanh(torch.sin(phi_k) * k_env * 2.4) * (0.86 * gate)
-
-        # B. TRUE THETA-CLOCKED Rolling Acid Bass linked across (g, l) and (g-1, l)
-        th_sub_p = (th_p * 2.0).remainder(1.0)
-        t_th_sub = th_sub_p * (th_period_sec * 0.5)
-        is_offbeat = (dl_p >= 0.22).to(torch.float32)
-        sidechain = 0.16 + 0.84 * is_offbeat
-
-        b_step_target = eff_bass_32.index_select(0, step0_1d).squeeze(0).clamp(0.25, 1.25)
-        self.smooth_b_vel.lerp_(b_step_target, 0.12)
-
-        b_soft_att = 1.0 - torch.exp(-th_sub_p * 52.0)
-        b_env = b_soft_att * torch.exp(-t_th_sub * 28.0) * (th_sub_p < 0.86).to(torch.float32) * is_offbeat * self.smooth_b_vel
-
-        # Bass interval selection couples current (g, l) with previous Delta word (g-1, l) for musical phrase continuity
-        b_dip_6 = (0.65 * cur_6x120[2, :36].abs() + 0.35 * prev_dl_6x120[2, :36].abs()).view(6, 6).mean(dim=1)
-        b_dip_6_biased = b_dip_6.clone()
-        b_dip_6_biased[0] = b_dip_6_biased[0] + 0.55 * assist
-        best_idx_1d = torch.argmax(b_dip_6_biased, dim=0, keepdim=True)
-        raw_mult = self.bass_intervals_6.index_select(0, best_idx_1d).squeeze(0)
-        target_mult = torch.where(th_p[0] > 0.55, raw_mult, torch.tensor(1.0, device=self.device))
-        self.smooth_b_mult.lerp_(target_mult, 0.08)
-
-        b_inc = self.f_root_smooth * self.smooth_b_mult * 2.0 * math.pi * inv_fs
-        b_ph = (self.bass_phase + b_inc * self.t_idx_1_N).remainder(2.0 * math.pi)
-        self.bass_phase.copy_(b_ph[-1])
-
-        cut_target = (0.50 + 0.65 * cur_6x120[3, 12:48].abs().mean() + 0.55 * cur_6x120[4, 12:48].abs().mean()).clamp(0.25, 1.65)
-        self.smooth_acid_cut.lerp_(cut_target, 0.12)
-
-        f_env = torch.exp(-t_th_sub * 36.0) * self.smooth_acid_cut
-        bass_wave = (
-            torch.sin(b_ph) * 0.58
-            + torch.sin(2.0 * b_ph) * (0.42 * (0.35 + f_env))
-            + torch.sin(3.0 * b_ph) * (0.30 * f_env)
-            + torch.sin(4.0 * b_ph) * (0.22 * f_env * f_env)
-            + torch.sin(5.0 * b_ph) * (0.14 * f_env * f_env * f_env)
-        )
-        bass_sig = torch.tanh(bass_wave * b_env * 2.3) * (0.76 * gate)
-
-        # C. Direct 2D-Toroidal Working Memory Concept Stream (ZERO Echo Buffer!)
-        wm_l, wm_r = self._render_direct_6x120d_wm_field(bar_p4, th_p, sidechain, gate, core)
-
-        mono_foundation = kick_sig + bass_sig
-        out_l = mono_foundation * 0.78 + wm_l * (self.wet_mix * 1.18)
-        out_r = mono_foundation * 0.78 + wm_r * (self.wet_mix * 1.18)
-        self.static_out_stereo.copy_(torch.tanh(torch.stack([out_l, out_r], dim=1) * 1.05) * 0.92)
+        bar_p4, dl_p, th_p, gate = self._step_blended_working_memory_gpu(core)
+        hl, hr, lr = self._render_pro_dj_psytrance_gpu(bar_p4, dl_p, th_p, gate, with_kick_bass=True)
+        low_m = torch.tanh(lr * 1.08) * 0.72
+        self.high_rms_ema.lerp_(torch.sqrt(((hl * hl).sum() + (hr * hr).sum()) * (0.5 / float(self.block_size)) + 1e-8), 0.04)
+        hg = (self.wet_mix * 1.15) * torch.rsqrt(1.0 + 1.2 * self.high_rms_ema * self.high_rms_ema)
+        m = torch.stack([low_m + hl * hg, low_m + hr * hg], dim=1)
+        self.static_out_stereo.copy_(m * torch.rsqrt(1.0 + 0.14 * m * m) * 0.94)
         return self.static_out_stereo
 
     @torch.no_grad()
     def process_generator_gpu(self, core: CanonicalJEPAWMCore) -> torch.Tensor:
-        bar_p4, _, th_p = self._advance_independent_delta_theta_clocks_gpu(core)
-        gate = torch.maximum(core.coherence_gate, torch.tensor(self.min_gate, device=self.device))
-        ones_sc = torch.ones_like(th_p)
-        wm_l, wm_r = self._render_direct_6x120d_wm_field(bar_p4, th_p, ones_sc, gate, core)
-        self.static_out_stereo.copy_(torch.tanh(torch.stack([wm_l, wm_r], dim=1) * 1.15) * 0.92)
+        bar_p4, dl_p, th_p, gate = self._step_blended_working_memory_gpu(core)
+        hl, hr, lr = self._render_pro_dj_psytrance_gpu(bar_p4, dl_p, th_p, gate, with_kick_bass=False)
+        low_m = torch.tanh(lr * 1.05) * 0.58
+        self.high_rms_ema.lerp_(torch.sqrt(((hl * hl).sum() + (hr * hr).sum()) * (0.5 / float(self.block_size)) + 1e-8), 0.04)
+        hg = 1.20 * torch.rsqrt(1.0 + 1.2 * self.high_rms_ema * self.high_rms_ema)
+        m = torch.stack([low_m + hl * hg, low_m + hr * hg], dim=1)
+        self.static_out_stereo.copy_(m * torch.rsqrt(1.0 + 0.14 * m * m) * 0.94)
         return self.static_out_stereo
 
     @torch.no_grad()
     def process_accompaniment_gpu(self, x_mono_N: torch.Tensor, core: CanonicalJEPAWMCore) -> torch.Tensor:
         N = self.block_size
-        bar_p4, _, th_p = self._advance_independent_delta_theta_clocks_gpu(core)
-        gate = torch.maximum(core.coherence_gate, torch.tensor(self.min_gate, device=self.device))
-
-        resp_re = torch.mv(self.L_re, x_mono_N).view(NUM_PAIRS, N)
-        resp_im = torch.mv(self.L_im, x_mono_N).view(NUM_PAIRS, N)
-        y_re = resp_re + self.state_re[:, None] * self.A_re - self.state_im[:, None] * self.A_im
-        y_im = resp_im + self.state_re[:, None] * self.A_im + self.state_im[:, None] * self.A_re
-        if self.fpga_sim_q15:
-            y_re, y_im = quantize_q15(y_re), quantize_q15(y_im)
-        self.state_re.copy_(y_re[:, -1])
-        self.state_im.copy_(y_im[:, -1])
-
-        g_mag = torch.sqrt((y_re * y_re + y_im * y_im).mean(dim=1) + 1e-8)
-        g_energy = g_mag.mean()
-        g_onset_now = torch.relu((g_energy - self.g_energy_ema) / (self.g_energy_ema + 5e-4)).clamp(0.0, 3.0)
-        self.g_energy_ema.lerp_(g_energy, 0.04)
-        self.g_onset_env.copy_(torch.maximum(self.g_onset_env * 0.90, g_onset_now))
-        self.g_spec_ema_120.lerp_(g_mag, 0.25)
-
-        g_idx0 = bar_p4[0].floor().to(torch.long).clamp(0, G_DELTA_SLOTS - 1)
-        l_idx0 = (th_p[0] * float(L_THETA_SLOTS)).floor().to(torch.long).clamp(0, L_THETA_SLOTS - 1)
-        s0_1d = (g_idx0 * L_THETA_SLOTS + l_idx0).view(1)
-        W = self.aud_M_bar_6x32x120.index_select(1, s0_1d).squeeze(1)
-
-        phi_120 = (W[1] * 1.6 + W[3] * 1.4) * math.pi
-        y_rot = y_re * torch.cos(phi_120)[:, None] - y_im * torch.sin(phi_120)[:, None]
-
-        symp_120 = 0.25 + 2.2 * (self.aud_s_state.abs() + W[2].abs())
-        pan_sig = (self.aud_s_state * 3.0 + (W[4] - W[3]) * 2.0).clamp(-1.0, 1.0)
-        pan_r, pan_l = 0.5 * (1.0 + pan_sig), 0.5 * (1.0 - pan_sig)
-        symp_scale = (2.4 * gate) / math.sqrt(float(NUM_PAIRS))
-        symp_lr = torch.mm(torch.stack([symp_120 * pan_l * symp_scale, symp_120 * pan_r * symp_scale], dim=0), y_rot)
-
-        wm_l, wm_r = self._render_direct_6x120d_wm_field(bar_p4, th_p, torch.ones_like(th_p), gate, core)
-
-        wet_l = symp_lr[0] * 0.55 + wm_l * (0.75 + 0.55 * self.g_onset_env)
-        wet_r = symp_lr[1] * 0.55 + wm_r * (0.75 + 0.55 * self.g_onset_env)
-
-        dry_w = 1.0 - self.wet_mix * 0.45
-        out_l = x_mono_N * dry_w + wet_l * self.wet_mix
-        out_r = x_mono_N * dry_w + wet_r * self.wet_mix
-        self.static_out_stereo.copy_(torch.tanh(torch.stack([out_l, out_r], dim=1) * 1.05) * 0.90)
+        bar_p4, dl_p, th_p, gate = self._step_blended_working_memory_gpu(core)
+        yr = torch.mv(self.L_re, x_mono_N).view(NUM_PAIRS, N) + self.state_re[:, None] * self.A_re - self.state_im[:, None] * self.A_im
+        yi = torch.mv(self.L_im, x_mono_N).view(NUM_PAIRS, N) + self.state_re[:, None] * self.A_im + self.state_im[:, None] * self.A_re
+        self.state_re.copy_(yr[:, -1]); self.state_im.copy_(yi[:, -1])
+        gm = torch.sqrt((yr * yr + yi * yi).sum(dim=1) * (1.0 / float(N)) + 1e-8)
+        ge = torch.sqrt((gm * gm).sum() * (1.0 / float(NUM_PAIRS)) + 1e-8)
+        self.g_onset_env.copy_(torch.maximum(self.g_onset_env * 0.90, torch.relu((ge - self.g_energy_ema) / (self.g_energy_ema + 5e-4)).clamp(0.0, 3.0)))
+        self.g_energy_ema.lerp_(ge, 0.04); self.g_spec_ema_120.lerp_(gm, 0.25)
+        s120 = (0.25 + 2.0 * self.aud_s_state.abs()) * (2.2 * gate / math.sqrt(float(NUM_PAIRS)))
+        ps = (self.aud_s_state * 2.5).clamp(-0.9, 0.9)
+        slr = torch.mm(torch.stack([s120 * 0.5 * (1.0 - ps), s120 * 0.5 * (1.0 + ps)], dim=0), yr)
+        hl, hr, lr = self._render_pro_dj_psytrance_gpu(bar_p4, dl_p, th_p, gate, with_kick_bass=False)
+        dw = 1.0 - self.wet_mix * 0.45
+        m = torch.stack([
+            x_mono_N * dw + (slr[0] * 0.50 + (hl + lr * 0.4) * (0.75 + 0.50 * self.g_onset_env)) * self.wet_mix,
+            x_mono_N * dw + (slr[1] * 0.50 + (hr + lr * 0.4) * (0.75 + 0.50 * self.g_onset_env)) * self.wet_mix,
+        ], dim=1)
+        self.static_out_stereo.copy_(m * torch.rsqrt(1.0 + 0.16 * m * m) * 0.92)
         return self.static_out_stereo
 
     @torch.no_grad()
@@ -540,41 +574,29 @@ class GPUCoherentNeuroPedal(nn.Module):
 
     @torch.no_grad()
     def pack_telemetry_gpu(self, core: CanonicalJEPAWMCore):
-        vec38 = torch.cat([
+        vec64 = torch.cat([
             torch.stack([
-                core.R_delta,                   # 0
-                core.R_theta,                   # 1
-                self.smooth_dl_hz,              # 2
-                self.smooth_th_hz,              # 3
-                core.coherence_gate,            # 4
-                core.rms_uv,                    # 5
-                torch.norm(core.v_chord_120),   # 6
-                torch.norm(core.v_sagitta_120), # 7
-                core.v_temp_120.mean(),         # 8
-                self.f_root_smooth,             # 9
-                core.aperiodic_slope,           # 10
-                core.wm_gate_in,                # 11
-                core.wm_clear_out,              # 12
-                core.prosp_mode,                # 13
-                core.wm_lga_deg,                # 14
-                core.wm_lgs,                    # 15
-                core.rdm_fit_r,                 # 16
-                core.wm_hrs,                    # 17
-                core.wm_gate_transfer,          # 18
-                core.corip_frac,                # 19
-                core.wave_rel_cos_bg,           # 20
-                core.ping_reactivation,         # 21
-                core.ref_gnd_asym,              # 22
-                core.sat_count,                 # 23
-                core.int_tau_ms,                # 24
-                core.nat_freq_hz,               # 25
-                core.eog_index,                 # 26
-                core.prob_listening,            # 27
-                core.aud_track_z,               # 28
-                core.aud_lag_ms,                # 29
-                core.prob_watching,             # 30
-                core.vis_track_z,               # 31
+                core.R_delta, core.R_theta, core.dl_freq_hz, core.th_freq_hz,
+                core.coherence_gate, core.rms_uv, torch.norm(core.v_chord_120), torch.norm(core.v_sagitta_120),
+                core.v_temp_120.mean(), self.f_root_smooth, core.aperiodic_slope, core.wm_gate_in,
+                core.wm_clear_out, core.prosp_mode, core.wm_lga_deg, core.wm_lgs,
+                core.rdm_fit_r, core.wm_hrs, core.wm_gate_transfer, core.corip_frac,
+                core.wave_rel_cos_bg, core.ping_reactivation, core.ref_gnd_asym, core.sat_count,
+                self.mix_tau_ms, core.nat_freq_hz, core.eog_index, core.prob_listening,
+                core.aud_track_z, core.aud_lag_ms, core.prob_watching, core.vis_track_z,
             ]),
-            core.region_probs_6,                # 32..37: Oz, Pz, Cz, FCz, F3/F4, Fpz/AFz
+            core.region_probs_6,
+            torch.stack([
+                self.eeg_mix_gpu, self.d_eff_wm, self.stochastic_gpu,
+                self.smooth_dl_hz, core.hum50_ratio, core.rms_raw_uv,
+            ]),
+            core.band_logp_ema,
+            core.band_bumps_6,
+            torch.stack([
+                self.latent_snr_gpu, self.dj_acid_fc, self.dj_bass_bite,
+                self.latched_note_hz, self.latched_accent, self.last_sal_z, self.dj_clear_smooth,
+                self.last_g_now_15[1],
+            ]),
         ])
-        self.static_stats_38.copy_(vec38)
+        self.static_stats_64.copy_(vec64)
+        self.static_ch_rms_16.copy_(core.ch_rms_16)

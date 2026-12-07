@@ -1,9 +1,9 @@
-# 🧠 NeuroPedal & 23,040-D Full-Rank Toroidal Working Memory Engine
+# 🧠 NeuroPedal 23,040-D — Dual-Gradient Pro-DJ Embedding-Psytrance & Toroidal Working Memory Engine
 
-### Sub-Millisecond Zero-CPU Cross-Frequency Working Memory (`6 Bands × 4 Delta Slots × 8 Theta Slots × 120 Dipoles`), Independent Toroidal $\Delta \times \theta$ Phase Clocks, Direct `6 × 120-D` Multi-Dimensional Synthesis, 136-Dipole `FreeEEG16-alpha2` Traveling-Wave Geometry, and 100% GPU GLSL Zero-Copy CUDA–OpenGL Interop
+### Sub-Millisecond Zero-CPU Cross-Frequency Working Memory (`6 Bands × 4 Delta Words × 8 Theta Syllables × 120 Dipoles`), Dual-Gradient Control (`AI Prior ↔ Brain` & `Stochasticity ↔ Brain`), 32-Band Orthonormal Spectral Noise Basis, 136-Dipole `FreeEEG16-alpha2` Geometry, Verified SPI Hardware Bench, and 100% GPU GLSL Zero-Copy CUDA–OpenGL Interop
 
 [![PyTorch](https://img.shields.io/badge/PyTorch-Triton_Compile_%7C_CUDAGraph_%7C_CUDA--GL_Interop-EE4C2C.svg?style=flat&logo=pytorch)](https://pytorch.org/)
-[![Hardware](https://img.shields.io/badge/Targets-RTX_3060_%7C_Tang_20K_FPGA_%7C_TH1520_NPU_%7C_Vulkan_%7C_WebGPU-00b4d8.svg)](#8-cross-platform-hardware-latency--resource-budget)
+[![Hardware](https://img.shields.io/badge/Targets-RTX_3060_%7C_Tang_20K_FPGA_%7C_TH1520_NPU_%7C_WebGPU-00b4d8.svg)](#8-cross-platform-hardware-latency--resource-budget)
 [![DOI:10.1088/1741-2552/abc8d7](https://img.shields.io/badge/DOI-10.1088%2F1741--2552%2Fabc8d7-ff6b6b.svg)](https://doi.org/10.1088/1741-2552/abc8d7)
 [![DOI:10.1016/j.neuroimage.2025.121437](https://img.shields.io/badge/DOI-10.1016%2Fj.neuroimage.2025.121437-ff6b6b.svg)](https://doi.org/10.1016/j.neuroimage.2025.121437)
 [![DOI:10.1088/1741-2552/aacfe4](https://img.shields.io/badge/DOI-10.1088%2F1741--2552%2Faacfe4-yellow.svg)](https://doi.org/10.1088/1741-2552/aacfe4)
@@ -14,186 +14,179 @@
 [![DOI:10.1073/pnas.2107797119](https://img.shields.io/badge/DOI-10.1073%2Fpnas.2107797119-green.svg)](https://doi.org/10.1073/pnas.2107797119)
 [![DOI:10.1038/s41562-024-02047-8](https://img.shields.io/badge/DOI-10.1038%2Fs41562--024--02047--8-brightgreen.svg)](https://doi.org/10.1038/s41562-024-02047-8)
 [![DOI:10.1016/j.neuron.2024.07.024](https://img.shields.io/badge/DOI-10.1016%2Fj.neuron.2024.07.024-red.svg)](https://doi.org/10.1016/j.neuron.2024.07.024)
+[![DOI:10.1038/s41467-025-65423-w](https://img.shields.io/badge/DOI-10.1038%2Fs41467--025--65423--w-magenta.svg)](https://doi.org/10.1038/s41467-025-65423-w)
+[![DOI:10.1016/j.neuron.2025.09.031](https://img.shields.io/badge/DOI-10.1016%2Fj.neuron.2025.09.031-orange.svg)](https://doi.org/10.1016/j.neuron.2025.09.031)
+[![DOI:10.1523/JNEUROSCI.2220-24.2025](https://img.shields.io/badge/DOI-10.1523%2FJNEUROSCI.2220--24.2025-cyan.svg)](https://doi.org/10.1523/JNEUROSCI.2220-24.2025)
 
 ---
 
 ## 📑 Table of Contents
-1. [Motivation: Sub-10 ms Closed-Loop Plasticity & Full-Rank Working Memory](#1-motivation-sub-10-ms-closed-loop-plasticity--full-rank-working-memory)
+1. [Motivation: Sub-10 ms Plasticity & Dual-Gradient Working Memory Control](#1-motivation-sub-10-ms-plasticity--dual-gradient-working-memory-control)
 2. [Modular Repository Architecture](#2-modular-repository-architecture)
-3. [Core Engineering Invariants (Strict Zero-CPU & Zero Scalar Collapse)](#3-core-engineering-invariants-strict-zero-cpu--zero-scalar-collapse)
-4. [Mathematical Specification: 23,040-D Toroidal Working Memory & 136-Dipole Field](#4-mathematical-specification-23040-d-toroidal-working-memory--136-dipole-field)
-5. [Direct 6 × 120-D Multi-Dimensional Acoustic Synthesis (No Linear Reductions)](#5-direct-6--120-d-multi-dimensional-acoustic-synthesis-no-linear-reductions)
-6. [Passive Zero-Calibration Closed-Loop Diagnostics (Toroidal RDM, 16-ch TRF & Region Classifier)](#6-passive-zero-calibration-closed-loop-diagnostics-toroidal-rdm-16-ch-trf--region-classifier)
-7. [100% GPU GLSL Zero-Copy CUDA–OpenGL PBO Visualizer](#7-100-gpu-glsl-zero-copy-cudaopengl-pbo-visualizer)
+3. [Core Engineering Invariants (Zero Signal Alteration, Verified Silicon Truth, Zero Wobble, Zero Randomness at `stochastic=0`)](#3-core-engineering-invariants-zero-signal-alteration-verified-silicon-truth-zero-wobble-zero-randomness-at-stochastic0)
+4. [Mathematical Specification: 23,040-D Toroidal Working Memory, SIGReg Whitening & 136-Dipole Field](#4-mathematical-specification-23040-d-toroidal-working-memory-sigreg-whitening--136-dipole-field)
+5. [Dual-Gradient Pro-DJ Embedding-Psytrance Synthesis (`AI Prior ↔ Brain` & `Stochastic ↔ Brain`)](#5-dual-gradient-pro-dj-embedding-psytrance-synthesis-ai-prior--brain--stochastic--brain)
+6. [Passive Zero-Calibration Closed-Loop Diagnostics & Hardware/WM Quality Bench (`WM_QUALITY`, `WM_SNR`, `D_eff`, Toroidal RDM, 16-ch TRF)](#6-passive-zero-calibration-closed-loop-diagnostics--hardwarewm-quality-bench-wm_quality-wm_snr-d_eff-toroidal-rdm-16-ch-trf)
+7. [100% GPU GLSL Zero-Copy CUDA–OpenGL PBO Visualizer, Live Gradient Dock & `[D]` Debug Bench](#7-100-gpu-glsl-zero-copy-cudaopengl-pbo-visualizer-live-gradient-dock--d-debug-bench)
 8. [Cross-Platform Hardware, Latency & Resource Budget](#8-cross-platform-hardware-latency--resource-budget)
-9. [Quick-Start CLI & Multi-Process Workflow](#9-quick-start-cli--multi-process-workflow)
+9. [Quick-Start CLI, Live GUI Sliders, Hotkeys & Multi-Process Workflow](#9-quick-start-cli-live-gui-sliders-hotkeys--multi-process-workflow)
 10. [Scientific Bibliography & Verified DOIs](#10-scientific-bibliography--verified-dois)
 
 ---
 
-## 1. Motivation: Sub-10 ms Closed-Loop Plasticity & Full-Rank Working Memory
+## 1. Motivation: Sub-10 ms Plasticity & Dual-Gradient Working Memory Control
 
-Closed-loop neurofeedback (NFB) and brain-computer interfaces (BCIs) face two primary neurophysiological constraints:
+Closed-loop neurofeedback (NFB) and musical brain-computer interfaces face two fundamental challenges:
 
-1. **The Sub-10 ms Plasticity Window:** Feedback must arrive *while the target oscillatory burst or spindle is still ongoing*. Belinskaia, Smetanin, Lebedev, & Ossadtchi (2020) established that delaying parietal alpha feedback by 250–500 ms severely degrades training efficacy compared to short-delay feedback [[1]](#ref-1), motivating causal minimum-delay estimators (*Smetanin et al., 2020*; *Semenkov et al., 2023*) [[2]](#ref-2)[[3]](#ref-3) and hardware-enabled sub-10 ms rhythmic tracking (*HarPULL*, *Makarova, Fedosov, Nekrasova, & Ossadtchi, 2025*) [[4]](#ref-4). Our fused Triton + `CUDAGraph` engine closes the entire 23,040-D Working Memory + 120-mode audio synthesis loop in **~114–180 µs** (~0.15 ms) per 1.33 ms audio quantum.
-2. **Zero Dimensionality Reduction (Preserving the Full 6 × 120-D Cortical Manifold):** The cortex acquires closed-loop control rapidly only when the interface is isomorphic to its **intrinsic neural manifold** (*Sadtler et al., 2014*) [[20]](#ref-20) and canonical columnar sensorimotor loops (*Hawkins et al., 2017, 2025/2026*) [[18]](#ref-18)[[19]](#ref-19). Collapsing 16-channel ultra-high-density (uHD) EEG ($\binom{16}{2} = 120$ inter-electrode dipoles + $16$ electrode-to-REF dipoles on a 26 mm patch, cf. *Lee et al., 2022*) [[22]](#ref-22) into 1–3 linear scalar descriptors (`Chord`, `Sagitta`, `Temporality`, or scalar band powers) destroys the high-dimensional compositional structure of **Working Memory**:
-   * **Independent Delta ($1.15–3.10\text{ Hz}$) $\times$ Independent Theta ($3.50–8.80\text{ Hz}$) = Quasi-Periodic Winding on the 2-Torus $T^2 = S^1_\Delta \times S^1_\theta$:** Delta and Theta are *not* locked in a rigid 1:4 ratio; their instantaneous ratio $f_\theta / f_\Delta \in [1.5, 7.5]$ breathes continuously (*Ding et al., 2016; Fan et al., 2024*) [[11]](#ref-11)[[12]](#ref-12).
-   * **Per-Dipole Alpha/Beta (9.2–28.8 Hz, Deep L5/6) $\leftrightarrow$ Slow/Fast Gamma (31–94 Hz, Superficial L2/3) = 120-D Ensemble-Level Push-Pull Gate & Clear-Out** (*Miller, Lundqvist, & Bastos, 2018*) [[7]](#ref-7).
-   * **Slow Gamma (31–55 Hz, Memory Retrieval) $\times$ Fast Gamma (58–94 Hz, Sensory/Cortical Flow) = 120-D Cross-Modulating Streams** (*Colgin et al., 2009; Bieri et al., 2014*) [[14]](#ref-14)[[15]](#ref-15).
-   * **Cortical Ripples (80–99 Hz, centered at $89.5\text{ Hz}$) = Anti-EMG Verified ~70 ms Co-Rippling Binding Bursts** (*Dickey et al., 2022*) [[17]](#ref-17).
+1. **The Sub-10 ms Synaptic Plasticity Window:** Feedback must arrive *while the target cortical burst is still ongoing* (*Belinskaia et al., 2020; Smetanin et al., 2020; Semenkov et al., 2023; Makarova et al., 2025*) [[1]](#ref-1)[[2]](#ref-2)[[3]](#ref-3)[[4]](#ref-4). Our fused Triton + `CUDAGraph` engine executes the full 23,040-D Working Memory step + Pro-DJ Psytrance synthesis in **~90–220 µs** per 1.33 ms audio quantum (`~750 blocks/sec`).
+2. **Replacing Both the "AI/DJ Prior" AND "Stochasticity" with Working Memory Embeddings:**
+   A real Psytrance performance consists of two distinct components, and **both** can be smoothly and independently handed over to the human cortex without losing musicality or dimensionality:
+   * **Gradient 1 — `AI Prior ↔ Brain` (`--eeg-mix` $\in [0.0, 1.0]$):**
+     Replaces the **Ideal WM Psytrance Prior** (`IdealWMPsytranceEmulator`: 4 orthogonal Delta words rotated via 90° FIFO Givens rotation, 16-step Phrygian acid & rolling bass motif with salience contrast, 105-mode Hodge Curl traveling-wave phase precession, 16-bar filter build-up, and bar-16 breakdown) with your live **Macro/Meso Working Memory Embeddings** via equal-authority unit-sphere interpolation ($S^{119}$), SIGReg-inspired online isotropic whitening (*D'Agostino et al., 2026; Balestriero & LeCun, 2025*) [[31]](#ref-31)[[32]](#ref-32), and Confidence-Weighted Kuramoto circular phase coupling ($S^1$).
+   * **Gradient 2 — `Stochasticity ↔ Brain` (`--stochastic` $\in [1.0, 0.0]$):**
+     Replaces **100% of PRNG randomness** (909 hi-hat and breakdown riser noise, Gumbel acid note improvisation, FM micro-grain, and analog filter drift) with **whitened 120-D Fast-Gamma, 89.5 Hz Co-Ripple, and Hodge Curl Working Memory embeddings** projected onto **32 disjoint orthonormal spectral noise bands (`2.4–16.5 kHz`)** (`SpectralStochasticBasisGPU`) plus a **16-oscillator inharmonic metallic TR-909 matrix**. At `stochastic = 0.0`, there is **0% random number generation** anywhere in the engine, yet the 909 hats, risers, and acid squelches retain 100% of their studio density while being 100% deterministically steered by the ~2,000 macrocolumns beneath the 26-mm `FreeEEG16-alpha2` sensor.
+   * **Unified Neural Mastery (`🧠 Sim WM ↔ Brain`):** A single macro-gradient (`mastery` $\in [0\%, 100\%]$) simultaneously sweeps `eeg_mix: 0.0 → 1.0` and `stochastic: 1.0 → 0.0`, morphing the simulated working memory directly into 100% deterministic cortical control.
 
 ---
 
 ## 2. Modular Repository Architecture
 
-The engine is partitioned into **6 self-contained modules**:
+The engine is partitioned into **9 focused modules**:
 
-| File | Responsibility | Stability |
-| :--- | :--- | :---: |
-| **`neuro_wm_core_universal.py`** | **`CanonicalJEPAWMCore` & `HeterarchyStitcher`**: 48-resonator ENBW-normalized 6-band causal `ciPLV`, 136-dipole 26-mm `FreeEEG16-alpha2` physical geometry (`16 active + REF + GND`), per-dipole 120-D Push-Pull Gate-In / Beta Clear-Out / Prosp-Retro routing, **23,040-D Bar Pattern Tensor $\mathbf{M}_{\text{bar}}[6, 4, 8, 120]$**, passive Toroidal `16×16` Mahalanobis RDM & 16-ch Multivariate TRF diagnostics, `Q1.15` FPGA emulator, and opset-18 ONNX NPU exporter. | **Core Engine** |
-| **`neuro_dsp_engine.py`** | **`GPUCoherentNeuroPedal`**: Direct **6 × 120-D multi-dimensional Working Memory synthesis** on independent Delta $\times$ Theta toroidal clocks (zero scalar collapses, zero debug scalars in audio, zero external PRN tags). | **Audio DSP** |
-| **`neuro_style_priors.py`** | Exact closed-form block-Toeplitz 7-octave modal resonator matrices (`50..6400 Hz`) and flattened 32-step priors (`forest`, `psytrance`, `goa`, `techno`, `breakbeat`, `idm`, `freeform`). | **Frozen Priors** |
-| **`neuro_pedal_gpu.py`** | Real-time host: LSL/Serial I/O threads, 1-sample-per-block BLE burst pacing, `torch.compile` Triton fusion + `CUDAGraph` capture, PortAudio ring buffer, 3-line console telemetry (`[WM]` + `[SENSE]`), and `--publish-vram-bus` publisher. | **Runtime Host** |
-| **`neuro_wm_visualizer.py`** | **100% GPU GLSL 330 Core + 19.7 KB Zero-Copy CUDA–OpenGL PBO Visualizer**: Zero `.cpu()`, zero `.numpy()`, zero `.item()`, zero `QPainter`, zero heavy CUDA pixel kernels, zero audio interference. | **GLSL Client** |
-| **`neuro_vram_bus.py`** | **`HardwareVRAMBus`**: Shared VRAM CUDA-IPC memory bus (`/dev/shm/neuro_amodal_vram_v4_ipc.json`) bridging audio and visual processes strictly inside GPU VRAM. | **Frozen Bus** |
-
----
-
-## 3. Core Engineering Invariants (Strict Zero-CPU & Zero Scalar Collapse)
-
-1. **Strict Zero-CPU Math & Zero GPU$\to$CPU Copy Policy:**
-   24-bit `FreeEEG16` payload unpacking, hardware saturation masking (`|x| > 295,000 µV`), DC blocking, CAR, Kuramoto PLLs, 48×16 complex resonators, energy-weighted 8-bin `ciPLV`, 23,040-D tensor updates, 120-mode audio synthesis, and OpenGL PBO texture blitting execute **100% on GPU**. `neuro_wm_visualizer.py` does not even import `numpy`, `QImage`, or `QPainter`.
-2. **Zero Dimensionality Reduction & Zero Debug Scalars in Neurofeedback:**
-   Every one of the 120 dipoles maintains its own independent Working Memory 2.0 state (`gate_in_120`, `clear_out_120`, `prosp_120`, `burst_z_120`, and `aud_W_6x120[6, 120]`). Summary diagnostic scalars (`1/f`, `LGA`, `FitR`, `HRS`, `Xfer`, `CoRip`, `REGION`, `OUR_AUD`, `OUR_VIS`) are computed strictly in a **passive read-only diagnostic branch** and are **forbidden from entering audio synthesis**.
-3. **100% Endogenous User-Controlled Generation (Zero External PRN Tags):**
-   Every sample of audio and every pixel of visual motion is generated exclusively from the user's own 23,040-D Working Memory state. The visualizer never modifies a single parameter of the audio engine.
-4. **Zero FFT, Zero Complex Types, Zero `atan2`:**
-   All operations use pure real-valued `MAC` + `rsqrt` and 1D `index_select` / `index_copy_`, guaranteeing 100% compatibility with `torch.compile` (Triton), `CUDAGraph`, **Tang 20K FPGA (`--fpga-sim` Q1.15)**, and **LicheePi 4A NPU (`--export-onnx`, opset 18)**.
+| File | Responsibility |
+| :--- | :--- |
+| **`neuro_wm_geometry.py`** | Physical 26-mm `FreeEEG16-alpha2` coordinates (`16 active + REF + GND` $\to$ 136 dipoles), Discrete Hodge Decomposition (`15 Gradient + 105 Curl` orthonormal modes), Toroidal $S^1_G \times S^1_L$ RDM bank (*Fan et al., 2024*), causal 2nd-order IIR Notch biquad generator `build_notch_biquad_coeffs`, and equal-authority unit-sphere interpolation `sblend_norm_preserving`. |
+| **`neuro_wm_core_universal.py`** | **`CanonicalJEPAWMCore` & `HeterarchyStitcher`**: Strictly preserves 100% unaltered raw 24-bit ADC signal (`last_raw_16`, `eeg_ring_256x16`), analysis-only causal 50/100 Hz IIR Notch, 1/f-flattened Delta (`1.1–3.4 Hz`) & Theta (`3.8–8.4 Hz`) peak frequency estimators, 48-resonator ENBW-normalized 6-band causal `ciPLV`, multi-band Activity-Silent Push-Pull Gate-In & Beta Clear-Out (*Miller et al., 2018*), Dynamic Timescale $\tau$ retention (*Gao et al., 2020*), **23,040-D Bar Tensor $\mathbf{M}_{\text{bar}}[6, 4, 8, 120]$**, factorized content $\mathbf{M}_{\text{content}}[4, 8, 120]$, sensory subspace `sens_novelty_120` (*Chen et al., 2024*), and passive 16-ch TRF/RDM diagnostics. |
+| **`neuro_wm_emulator.py`** | **`IdealWMPsytranceEmulator`**: Generates full-rank 23,040-D Working Memory embeddings (4 FIFO-rotated Delta words, sparse Phrygian 303 acid motif with mode-14 salience contrast for rests/accents, 105-mode Hodge Curl spiral traveling-wave phase precession, K-B-B-B rolling bass, 16-bar filter build, bar-16 Beta breakdown, and 89.5 Hz Co-Ripple drop). |
+| **`neuro_noise_basis.py`** | **`SpectralStochasticBasisGPU`**: 32 disjoint orthonormal spectral noise strips (`2.4–16.5 kHz`) + spherical `Stochastic ↔ 120-D WM` replacer for 909 stereo hats, breakdown risers, Gumbel note improvisation, and analog micro-drift. |
+| **`neuro_dsp_engine.py`** | **`GPUCoherentNeuroPedal`**: Dual-Gradient Pro-DJ Embedding-Psytrance synthesizer with SIGReg-style online isotropic whitening of 120-D Brain WM, Orthogonal Syllable Salience Gating (so the real brain naturally sculpts rests and 303 squelches), Confidence-Weighted Kuramoto Tempo Lock (`a_tempo = a * R_delta^2`), live `WM_SNR` & $D_{\text{eff}}$ telemetry (`NUM_TELEMETRY = 64`). |
+| **`neuro_style_priors.py`** | Closed-form block-Toeplitz 7-octave modal resonator matrices (`50..6400 Hz`) for microphone/guitar accompaniment mode. |
+| **`neuro_pedal_gpu.py`** | Real-time host: LSL/Serial I/O, auto-sync with verified chip PGA from `/dev/shm/freeeeg_hw_state.json`, `torch.compile` Triton + `CUDAGraph` capture, self-healing Linux PortAudio output, live keyboard hotkeys (`z`/`x`, `[`/`]`, `,`/`.`, `0`/`5`/`9`, `d`), and Zero-Copy VRAM bus publisher (`monty_l23_5x4096` debug rings + `meta_64[57..61]` GUI slider receiver). |
+| **`neuro_wm_visualizer.py` & `neuro_vram_bus.py`** | **100% GPU GLSL 330 Core Zero-Copy CUDA–OpenGL PBO Visualizer** + collapsible **PyQt6 Live Gradient & Hardware Control Dock** + toggleable **`[D]` Unclipped 16-CH EEG, 1–100 Hz Log-PSD Spectrum, 6 Filtered Band Waves & `WM QUALITY` Bench**. |
+| **`direct_ble_to_lsl.py`** | Zero-loss BLE-to-LSL bridge for `FreeEEG16-alpha2`: reads and verifies actual `ADS131M08` silicon registers (`0x03`, `0x04`, `0x05`, `0x08`, `0x09`) on connect and on live UDP commands (`127.0.0.1:19816`), publishing verified hardware truth to `/dev/shm/freeeeg_hw_state.json`. |
 
 ---
 
-## 4. Mathematical Specification: 23,040-D Toroidal Working Memory & 136-Dipole Field
+## 3. Core Engineering Invariants (Zero Signal Alteration, Verified Silicon Truth, Zero Wobble, Zero Randomness at `stochastic=0`)
 
-### 4.1 Physical 26-mm `FreeEEG16-alpha2` 136-Dipole Geometry (`16 Active + REF + GND`)
-Using the physical coordinates $(x_c, y_c)$ of the 16 active electrodes on the 26-mm circular PCB together with the **Reference/Minus pin (`REF` at $+5.50, 0.0\text{ mm}$)** and **Ground/BIASN pin (`GND` at $-5.49, 0.0\text{ mm}$)**, the engine constructs **136 physical dipoles**:
-* $\binom{16}{2} = 120$ inter-electrode bipolar dipoles $\Delta\mathbf{r}_{ij} = \mathbf{r}_j - \mathbf{r}_i$,
-* $16$ radial electrode-to-REF dipoles $\Delta\mathbf{r}_{c,\text{REF}} = \mathbf{r}_{\text{REF}} - \mathbf{r}_c$ (where the local REF phase is estimated from the 4 surrounding electrodes `[0, 1, 14, 15]`).
-
-Convolving the 136-dipole `ciPLV` field $\mathbf{C}_{6 \times 136}$ with unit dipole directions $\hat{\mathbf{u}}_{136}$ and torque arms $\mathbf{q}_{136}$ yields the **2D Cortical Traveling-Wave Velocity Vector $\mathbf{w}_b \in \mathbb{R}^2$** and **Vorticity/Curl $\omega_b$** for each band $b \in \{0..5\}$ (*Zeng et al., 2026; Luo & Ester, 2025*). The relative angle between the top-down Alpha/Beta wave ($b=2$) and bottom-up Fast-Gamma wave ($b=4$):
-
-$$\cos\Delta\alpha_{\beta\gamma} = \frac{\mathbf{w}_2 \cdot \mathbf{w}_4}{\|\mathbf{w}_2\|\,\|\mathbf{w}_4\| + \epsilon} \in [-1, +1]$$
-
-is **strictly invariant to how the 26-mm patch is rotated on the scalp** (*Thousand Brains Theory 2.0*, *Hawkins, Leadholm, & Clay, 2025/2026*) [[19]](#ref-19).
-
-### 4.2 ENBW-Normalized 48-Resonator Filterbank & Energy-Weighted Multi-Bin `ciPLV`
-Across **6 bands × 8 sub-bins = 48 causal resonators** (`0: Delta 1.1–3.4 Hz`, `1: Theta 3.8–8.4 Hz`, `2: Alpha/Beta 9.2–28.8 Hz`, `3: Slow Gamma 31–55 Hz`, `4: Fast Gamma 58–94 Hz`, `5: Cortical Ripples 80–99 Hz`), each resonator's squared magnitude is normalized by its exact discrete-time white-noise power gain $\text{ENBW}_f = \frac{1 - r_f}{1 + r_f}$, yielding unbiased Power Spectral Density ($\text{PSD}_{48 \times 16}$).
-
-To overcome the small-$B\tau$ variance trap (*Bruña et al., 2018*, p. 11) [[6]](#ref-6) without adding temporal lag, complex unit-phasor cross-products $\psi_{\text{re}}, \psi_{\text{im}}$ are pooled across the 8 sub-bins of each band using normalized spectral energy weights $w_{b,k}$ *prior* to regularized `ciPLV` normalization ($\epsilon_{\text{reg}} = 0.16$):
-
-$$\bar{\psi}_{b, d} = \sum_{k=0}^7 w_{b,k}\,\psi_{b, k, d}, \qquad C_{b, d} = \frac{\operatorname{Im}(\bar{\psi}_{b, d})}{\sqrt{1 - \operatorname{Re}(\bar{\psi}_{b, d})^2 + 0.16}} \in [-1, +1]^{6 \times 120}$$
-
-### 4.3 Per-Dipole 120-D Push-Pull Gate-In, Beta Clear-Out & 23,040-D Tensor $\mathbf{M}_{\text{bar}}$
-For every dipole $d \in \{0..119\}$, broadband-centered log-PSD z-scores $z_{\alpha, d}, z_{\beta, d}, z_{\text{slow}\gamma, d}, z_{\text{fast}\gamma, d}$ drive an independent columnar Working Memory 2.0 microcircuit (*Miller, Lundqvist, & Bastos, 2018; Bieri et al., 2014*) [[7]](#ref-7)[[15]](#ref-15):
-
-$$\mathbf{g}_{\text{in}}[d] = \sigma\!\Big(1.2\,\big(\max(z_{\text{fast}\gamma, d}, z_{\text{slow}\gamma, d}) - 0.55\,z_{\beta, d} - 0.35\,z_{\alpha, d}\big)\Big) \in (0, 1)^{120}$$
-
-$$\boldsymbol{\lambda}_{\text{clear}}[d] = \operatorname{clamp}\!\Big(0.45\,\eta_{\text{clear}}\,\operatorname{ReLU}(z_{\beta, d} - 0.45)\,\operatorname{ReLU}\big(0.65 - \max(z_{\text{fast}\gamma, d}, z_{\text{slow}\gamma, d})\big),\; 0,\; 0.06\Big) \in [0, 0.06]^{120}$$
-
-$$\mathbf{p}_{\text{prosp}}[d] = \tanh\!\big(0.9\,(z_{\text{slow}\gamma, d} - z_{\text{fast}\gamma, d})\big) \in (-1, +1)^{120}$$
-
-Using soft toroidal phase addressing $w_\Delta(g)$ ($g \in \{0..3\}$) and $w_\theta(l)$ ($l \in \{0..7\}$), $\mathbf{C}_{6 \times 120}(t)$ is written into the **23,040-D Bar Pattern Tensor $\mathbf{M}_{\text{bar}} \in \mathbb{R}^{6 \times 4 \times 8 \times 120}$** and $\mathbf{M}_{\text{word}} \in \mathbb{R}^{4 \times 8 \times 120}$ with per-dipole gating $\mathbf{g}_{\text{in}}[d]$ and per-dipole Beta clearing $\boldsymbol{\lambda}_{\text{clear}}[d]$.
+1. **Strict Scientific Data Integrity (Zero Signal Alteration):**
+   * The raw 24-bit signed ADC samples from `FreeEEG16-alpha2` are **never zeroed, clipped, clamped, or muted** anywhere in the ingestion or oscilloscope pipeline (`last_raw_16`, `eeg_ring_256x16`).
+   * ADC rail saturation (`|x| >= 0.98 * (1.2 V / PGA) * 1e6 µV`) is computed strictly as a **read-only diagnostic indicator (`sat_mask_16`, `sat_count`)** that never mutates the underlying signal.
+   * The 16-channel oscilloscope in `[D]` Debug Bench subtracts only the per-channel window mean for vertical centering and scales all 16 traces by the honest global window peak (`max_amp * 1.25`) with zero hard-clipping.
+2. **Verified Silicon Register Truth (Zero Assumed Defaults):**
+   * On BLE connection and after every hardware command, `direct_ble_to_lsl.py` (and `app.js` in Web-BLE) **reads back the actual `ADS131M08` registers** (`0x03` OSR/SPS mask `0x001C`, `0x04` GAIN1 & `0x05` GAIN2 mask `0x7777`, `0x08` DC Block mask `0x000F`, `0x09 + i*5` MUX mask `0x0003`) from silicon before trusting or displaying any `PGA`, `SPS`, `MUX`, or `DC` state.
+3. **Zero Hardcoded LFOs or Beating Artifacts:**
+   Delta ($\phi_\Delta$) and Theta ($\phi_\theta$) phases **strictly clock the rhythmic grid** (Kick on Delta, phase-locked 16th-note Rolling Bass and step-latching triggers on Theta). All non-drum synthesis parameters are driven by **Working Memory Embeddings** configuring the Pro-DJ Synth Manifold:
+   * **Step-Latched Sequencer with Orthogonal Syllable Salience Gating:** Acid 303 pitch, accent, and rests are latched cleanly on 16th-note step boundaries using dynamic contrast along Hodge Gradient mode 14 (`sal_z`), ensuring that even at `100% Brain` control (`eeg_mix = 1.0`, `stochastic = 0.0`) the cortex naturally produces rhythmic rests (0) and accented 303 squelches.
+   * **Confidence-Weighted Kuramoto Tempo Lock (`a_tempo = a * R_delta^2`):** Protects the 138 BPM dancefloor groove if Delta phase coherence drops momentarily while allowing smooth cortical tempo entrainment when `R_delta` is high.
+4. **100% Replacement of Stochasticity at `stochastic = 0.0`:**
+   When `stochastic = 0.0`, no random numbers are used anywhere: the 32 orthonormal spectral bands (`2.4–16.5 kHz`) and 16 metallic 909 oscillators are weighted on the unit sphere by the 120-D Fast-Gamma, 89.5 Hz Ripple, and Hodge Curl field of the cortex.
 
 ---
 
-## 5. Direct 6 × 120-D Multi-Dimensional Acoustic Synthesis (No Linear Reductions)
+## 4. Mathematical Specification: 23,040-D Toroidal Working Memory, SIGReg Whitening & 136-Dipole Field
 
-All 120 dipoles map 1-to-1 onto a **7-octave geometric modal grid (`50 Hz .. 6400 Hz`, $17.143\text{ bins/octave}$, $10\text{ bins} = \text{perfect fifth } 3/2$)**. At every audio block, the synthesizer reads the full-rank 6×120-D cortical slice $\mathbf{W}_{6 \times 120} = \sum_{g,l} w_\Delta(g)w_\theta(l)\mathbf{M}_{\text{bar}}[:, g, l, :]$ alongside the 8×120 Theta slice and 4×120 Delta slice:
-
-1. **Independent Toroidal $\Delta \times \theta$ Rhythm (`--mode psytrance`):**
-   * **Delta-Clocked Kick:** Anchored to the true Delta phase $\phi_\Delta \in [0, 1)$, with kick weight, sweep, and decay modulated by low Delta/Theta dipoles (`d = 0..23`).
-   * **True Theta-Clocked Rolling Acid Bass:** Runs on the **independent Theta phase $\phi_\theta \in [0, 1)$** (sidechained to the Delta kick), so the number of bass waves per kick breathes naturally with the brain's real $f_\theta / f_\Delta$ ratio instead of being hardcoded to 4.
-2. **120-D Harmonic Meaning Lattice ($\mathbf{W}_2 \odot \operatorname{Roll}_{\pm 10, \pm 17}(\mathbf{W}_{3,4})$):**
-   When top-down Alpha/Beta predictions ($\mathbf{W}_2$) align with Slow/Fast Gamma ($\mathbf{W}_3, \mathbf{W}_4$) across fifth (`±10`) and octave (`±17`) shifts on the 120-dipole log grid, modal overtones lock into coherent formants.
-3. **120-D Cross-Band FM/PM & 89.5 Hz Ripple Crystals ($\mathbf{W}_3 \times \mathbf{W}_4 + \mathbf{W}_5$):**
-   Each of the 120 carrier oscillators (driven by Fast Gamma $\mathbf{W}_4$ and micro-detuned by $\mathbf{W}_0 + \mathbf{W}_2$) is phase-modulated in 120-D by the Slow-Gamma memory layer ($\mathbf{W}_3$), while anti-EMG-verified 89.5 Hz co-ripples ($\mathbf{W}_5 + \text{burst\_z}_{120}$) inject crystalline 2nd/3rd harmonic transients.
-
----
-
-## 6. Passive Zero-Calibration Closed-Loop Diagnostics (Toroidal RDM, 16-ch TRF & Region Classifier)
-
-Strictly isolated in a passive read-only diagnostic branch (0.00% influence on audio synthesis):
-
-1. **Online Toroidal ($S^1_G \times S^1_L$) `16×16` Mahalanobis RDM & 171-Model Parametric RSA Grid Fit (*Fan et al., 2024*):**
-   Whitens `M_word` by per-dipole variance (`dip_var_120`), computes the `16×16` pairwise Mahalanobis distance matrix across 4 Global $\times$ 4 Local macro-states, and fits 171 toroidal `(LGA, LGS)` models in a single `[171, 120] @ [120]` GPU matvec (~2 µs) to output **`LGA` (deg)**, **`LGS`**, **`FitR`**, and **`HRS` ($r_{\text{2D\_Torus}} - r_{\text{1D\_Circle}}$)**.
-2. **16-Channel Multivariate Causal vs. Acausal TRF (`OUR_AUD` & `OUR_VIS`):**
-   Correlates 16-channel normalized 1–28 Hz EEG against the user's own endogenous 120-D audio onset flux and endogenous 120-D visual motion flux across **12 causal lags (`+48..+224 ms`, stimulus before brain)** vs. **12 acausal null lags (`-224..-48 ms`, brain before stimulus)**, outputting **`OUR_AUD` (%, Z-score, cortical lag ms)** and **`OUR_VIS` (%, Z-score)**.
-3. **Stimulus-Relative 6-Region Cortical Classifier (`Oz`, `Pz`, `Cz`, `FCz`, `F3/F4`, `Fpz/AFz`):**
-   Combines the measured evoked latency & modality contrast to our audio/visual stimulation (`Oz` early visual P100 ~85 ms; `Pz` dorsal visual ~140 ms; `FCz/Cz` auditory N1/P2 ~115 ms; `F3/F4/Fpz` late frontal integration >165 ms) with causal Intrinsic Neural Timescale (`INT_ms`, *Gao et al., 2020*), ENBW-normalized $1/f$ slope (*Frelih et al., 2024/2025*), periodic bumps & Natural Peak Frequency (`NatF_Hz`, *Capilla et al., 2022*), and passive EOG blink/saccade density (`EOG`).
+1. **Physical 26-mm `FreeEEG16-alpha2` Interferometer (`16 Active + REF + GND` $\to$ 136 Dipoles):**
+   Because cortical Gamma/Ripple wavelengths (~35–43 mm at ~3 m/s propagation) match the 26-mm sensor aperture, volume-conduction-free `ciPLV` (*Bruña et al., 2018*) [[6]](#ref-6) across the 120 inter-electrode dipoles and 16 radial REF dipoles captures both **15 Exact Hodge Gradient modes** (planar traveling waves, *Luo & Ester, 2025; Han et al., 2026*) [[26]](#ref-26)[[28]](#ref-28) and **105 Co-Exact Hodge Curl modes** (mesoscopic columnar vortices).
+2. **1/f-Flattened Spectral Peak Delta (`1.1–3.4 Hz`) & Theta (`3.8–8.4 Hz`) Estimators:**
+   After subtracting the live aperiodic $1/f$ background from the 8 ENBW-normalized Delta resonators (`0..7`) and 8 Theta resonators (`8..15`) and high-passing the Theta PLL input above 2.8 Hz, `dl_freq_hz` and `th_freq_hz` track true cortical rhythm peaks without 1/f low-frequency drift.
+3. **Multi-Band Activity-Silent Push-Pull Gate & Dynamic Timescale $\tau$ (*Miller et al., 2018; Gao et al., 2020*):**
+   Each dipole $d \in \{0..119\}$ updates the 23,040-D tensor $\mathbf{M}_{\text{bar}} \in \mathbb{R}^{6 \times 4 \times 8 \times 120}$ and multi-band cortical content $\mathbf{M}_{\text{word}} \in \mathbb{R}^{4 \times 8 \times 120}$ (`Theta + Alpha/Beta + SlowG/FastG`), scaling memory retention half-life with the live Intrinsic Neural Timescale `int_tau_ms` (*Gao et al., 2020*) [[21]](#ref-21).
+4. **Equal-Authority Spherical Blending ($\mathbb{S}^{119}$) & SIGReg Online Isotropic Whitening (*D'Agostino et al., NeurIPS 2026; Balestriero & LeCun, 2025*):**
+   As shown in neural tokenizer benchmarks (*D'Agostino et al., 2026*) [[31]](#ref-31), downstream linear controllability depends critically on **Latent SNR** and **isotropic latent standardization (SIGReg)** [[32]](#ref-32). Each of the 120 dipole coordinates of the live brain WM readout is standardized online (running mean subtracted, divided by running standard deviation) and normalized onto the unit sphere $\mathbb{S}^{119}$ prior to `sblend_norm_preserving`, eliminating static electrode-impedance DC bias and guaranteeing exact 1:1 steering authority between the Emulator and the human cortex.
 
 ---
 
-## 7. 100% GPU GLSL Zero-Copy CUDA–OpenGL PBO Visualizer
+## 5. Dual-Gradient Pro-DJ Embedding-Psytrance Synthesis (`AI Prior ↔ Brain` & `Stochastic ↔ Brain`)
 
-`neuro_wm_visualizer.py` runs with **0 bytes copied to CPU RAM** and **0.00% impact on audio latency**:
+| Musical Layer | Driven By | Behavior Across `eeg_mix` (`0→1`) & `stochastic` (`1→0`) |
+| :--- | :--- | :--- |
+| **Delta Word Kick (`< 185 Hz`)** | Blended Delta Phase $\phi_\Delta$ + Beta Clear-Out | Punchy 138 BPM sine-sweep kick; ducks cleanly during Beta `clear_out` breakdowns. |
+| **Theta Rolling 16th Bass (`K-B-B-B`)** | Blended Theta Phase $\phi_\theta$ + Gradient Modes `2, 13` | Sample-accurate phase-reset on every 16th note; filter bite & Phrygian root/b2/octave jumps steered by WM. |
+| **Step-Latched TB-303 Acid Lead + 3/16th Ping-Pong Delay** | Gradient Modes `1..14` + `sal_z` + `prosp_120` + `int_tau_ms` + `note_drive_8` | Latches Phrygian degree & orthogonal syllable salience rest/accent on 16th steps; `SlowG` drives 303 slide; `int_tau_ms` controls acid decay & dotted 3/16th stereo ping-pong feedback. |
+| **32-Band 909 Stereo Hi-Hats, Metallic Matrix & Riser (`2.4–16.5 kHz`)** | `SpectralStochasticBasisGPU` (`P_32x120 @ wm_hf_120`) + 16-Osc 909 Matrix | 32 disjoint spectral noise strips + 16 metallic modes weighted on $S^{31}$ by PRNG (`stoch=1`) or 100% deterministic FastG/Ripple/Curl WM (`stoch=0`). |
+| **4-Word Orthogonal Atmospheric Pad** | $\mathbf{u}_G[0..3]$ + Curl Detune | 4 simultaneous detuned harmonic voices representing the 4 Delta words in Working Memory; swells during breakdowns. |
+| **89.5 Hz Co-Ripple Drop Sparkle** | `burst_z_120` (*Dickey et al., 2022*) | Anti-EMG verified ~70 ms co-ripple bursts trigger crystalline high-harmonic stereo chords on drops. |
 
-* **19.7 KB CUDA $\to$ OpenGL PBO Interop (`libcuda.so.1`):** Packs a `[42 × 120]` float32 data texture (`20,160 bytes`) in VRAM and copies it Device-to-Device (`cuMemcpyDtoDAsync_v2`) into an OpenGL `GL_R32F` texture in ~1 µs.
-* **100% GLSL 330 Core Fragment Shader:** Renders the physical 26-mm `FreeEEG16-alpha2` layout (16 electrodes + crimson `REF` pin + emerald `GND` pin), 120-dipole web, 120 polar spectral rays, curved JEPA Bézier arc, live Alpha/Beta & Fast-Gamma traveling-wave arrows, `32×120` Bar Matrix, `16×16` Mahalanobis RDM, `4×4` Gram matrix, 10 WM bars, and 8 Sense/Region probability bars directly on the GPU rasterizer.
+---
+
+## 6. Passive Zero-Calibration Closed-Loop Diagnostics & Hardware/WM Quality Bench (`WM_QUALITY`, `WM_SNR`, `D_eff`, Toroidal RDM, 16-ch TRF)
+
+Computed strictly in a read-only diagnostic branch (0.00% influence on audio generation or raw signal):
+* **`WM QUALITY (0–100%)` & 5 Hardware/WM Correlate LEDs (`CONTACT`, `50Hz`, `1/f`, `TORUS`, `WM_SNR`):** Instant visual validation of sensor contact (`Sat=0/16`, `RMS ∈ [4, 150] µV`), 50 Hz mains rejection, physiological $1/f$ slope (`1.0–2.2`), 2D toroidal working memory geometry (`FitR`, `LGA ≈ 90°`), and latent signal-to-noise ratio (`WM_SNR`).
+* **`WM_SNR` & `D_eff` (Effective Controllable Dimensionality):** Online Latent SNR (*D'Agostino et al., 2026*) and Participation Ratio $(\operatorname{tr}\mathbf{G})^2 / \|\mathbf{G}\|_F^2 \in [1, 32]$ of the centered $32 \times 32$ Working Memory Gram matrix $\mathbf{G} = \mathbf{X}\mathbf{X}^\top$.
+* **`1/f`, `LGA`, `FitR`, `HRS`:** Aperiodic $1/f$ slope and online Toroidal ($S^1_G \times S^1_L$) `16×16` Mahalanobis RDM fitted against 171 parametric `(LGA, LGS)` models (*Fan et al., 2024*).
+* **`OUR_AUD`, `OUR_VIS` & `REGION`:** 16-channel multivariate causal (`+48..+224 ms`) vs. acausal (`-224..-48 ms`) TRF against endogenous audio/visual flux, fused with `INT_ms` (*Gao et al., 2020*) and Natural Frequency (*Capilla et al., 2022*) to classify `Oz`, `Pz`, `Cz`, `FCz`, `F3/F4`, or `Fpz/AFz`.
+
+---
+
+## 7. 100% GPU GLSL Zero-Copy CUDA–OpenGL PBO Visualizer, Live Gradient Dock & `[D]` Debug Bench
+
+`neuro_wm_visualizer.py` provides two switchable real-time views plus a collapsible bottom control dock (`[C]`):
+1. **Default View — 100% GPU GLSL 330 Core Zero-Copy PBO Mandala:** Packs a `[42 × 120]` float32 texture (`19.7 KB`) in VRAM and copies it Device-to-Device (`cuMemcpyDtoDAsync_v2`) into an OpenGL `GL_R32F` texture in ~1 µs, rendering the 26-mm `FreeEEG16-alpha2` layout (`16 active + REF + GND`), 120-dipole web, 120 polar rays, JEPA Bézier arc, traveling-wave arrows, `32×120` Bar Matrix, and `16×16` Mahalanobis RDM.
+2. **`[D]` Debug Scope View (`EEGDebugBenchWidget`):** Reads zero-copy rings from `HardwareVRAMBus.monty_l23_5x4096` to display:
+   * **Left:** 16-channel unclipped raw EEG waveforms (`C01..C16`, AC RMS µV, auto-scaled `±scaleUv`).
+   * **Top-Right:** Full 48-resonator `1–100 Hz` Log-PSD Spectrum with live $1/f$ dashed fit and 50 Hz marker.
+   * **Mid-Right:** 6 live scrolling filtered band waveforms (`Δ 1-3Hz`, `θ 4-8Hz`, `α 9-13`, `β 14-29`, `sγ 31-55`, `fγ 58-94`).
+   * **Bottom-Right:** `WM QUALITY (0–100%)` + 5 Correlate LEDs + 8 live Phrygian Hodge steering bars.
+3. **Bottom Control Dock (`[C]`):** Interactive sliders (`🧠 Sim↔Brain`, `Prior↔Brain`, `Stoch`, `Wet`), presets (`0%`, `50%`, `100%`), and verified chip hardware selectors (`PGA 1x..128x`, `250/500 SPS`, `MUX: Normal / Noise / DC`, `DC Block`) that send live UDP commands (`127.0.0.1:19816`) to `direct_ble_to_lsl.py` without restarting any process.
 
 ---
 
 ## 8. Cross-Platform Hardware, Latency & Resource Budget
 
-| Platform | Accelerator (0% CPU Math) | Audio / Sensor I/O | End-to-End Latency | Memory / Compute Footprint | Role |
-| :--- | :--- | :--- | :---: | :--- | :--- |
-| **PC (`RTX 3060`)** | CUDA / Triton + `CUDAGraph` (`priority=-1`) | USB Serial/LSL + ASIO/ALSA (`64` smp) | **~1.5–2.5 ms** *(~114–180 µs GPU)* | 12.7 TFLOPs + 19.7 KB CUDA–GL PBO Visualizer | Reference workstation, OBS/Projector live rig, `--fpga-sim` & ONNX exporter |
-| **`Tang 20K FPGA`** (`GW2A-LV18`) | 48× `18×18` DSP slices + 103.5 KB BSRAM *(no OS/CPU)* | Direct SPI (`2×ADS131M08 @ 4000 SPS`) + I2S (`PCM1808` + `PCM5102A`) | **< 0.8 ms** *(hard deterministic)* | **~45 KB BSRAM** (`Q1.15` 23,040-D bar tensor) + 12 DSP slices | Sub-1 ms standalone NeuroPedal & hardware benchmark |
-| **`LicheePi 4A`** (`TH1520`) | 4 TOPS INT8 NPU (`ONNX → HHB`) + Vulkan GPU | External class-compliant USB Audio + USB EEG | **~5–15 ms** | Static `wm_jepa_core_npu.onnx` (opset 18, 0 FFT, 0 Complex, 0 `atan2`) | Portable Linux NPU box |
-| **Mobile Web / Android APK** | `AudioWorklet` + **WebGL2 GLSL 300 es** + Native Android BLE | Web-BLE / Capacitor BLE (`CONNECTION_PRIORITY_HIGH`) | **~15–35 ms** | Zero-install browser link & foreground-service APK | Mobile closed-loop NeuroPedal |
+| Platform | Accelerator | Audio / Sensor I/O | End-to-End Latency | Role |
+| :--- | :--- | :--- | :---: | :--- |
+| **PC (`RTX 3060`)** | CUDA / Triton + `CUDAGraph` | LSL/Serial + PipeWire/ALSA (`64` smp GPU) | **~1.5–5.5 ms** *(~92–220 µs GPU)* | Reference workstation, CUDA-IPC bus host for MusicGen/Visualizer |
+| **`Tang 20K FPGA`** | 48× `18×18` DSP slices + BSRAM | Direct SPI (`2×ADS131M08`) + I2S | **< 0.8 ms** | Standalone Q1.15 hardware pedal (`--fpga-sim`) |
+| **`LicheePi 4A`** | 4 TOPS INT8 NPU (`ONNX`) | USB Audio + USB EEG | **~5–15 ms** | Portable Linux NPU box (`--export-onnx`) |
+| **Web / Android APK** | `AudioWorklet` + **WebGL2** | Web-BLE / Capacitor BLE | **~15–35 ms** | Zero-install browser & mobile app (`neuro_pedal_web`) |
 
 ---
 
-## 9. Quick-Start CLI & Multi-Process Workflow
+## 9. Quick-Start CLI, Live GUI Sliders, Hotkeys & Multi-Process Workflow
 
 ```bash
-# Terminal 1 — Launch the Full-Rank 6x120-D NeuroPedal with VRAM CUDA-IPC publishing:
-python3 neuro_pedal_gpu.py --mode psytrance --style freeform --style-assist 0.0 --eeg-source lsl --compile --publish-vram-bus
+# Terminal 1 — Launch BLE-to-LSL Bridge (reads & verifies actual ADS131M08 registers, listens on UDP :19816):
+python3 direct_ble_to_lsl.py
 
-# Terminal 2 — Launch the 60 FPS 100% GPU GLSL Zero-Copy Visualizer ([F] Fullscreen, [H] HUD, [1/2/3] Palette):
+# Terminal 2 — Launch Dual-Gradient Pro-DJ Psytrance with VRAM CUDA-IPC publishing:
+python3 neuro_pedal_gpu.py --mode psytrance --eeg-source lsl --eeg-mix 0.0 --stochastic 0.50 --compile --publish-vram-bus
+
+# Live Keyboard Hotkeys in Terminal 2:
+#   z / x  : Unified Mastery Slider (Sim WM 0% <-> 100% Brain WM & 0% Stochastic ±5%)
+#   [ / ]  : Decrease / Increase AI Prior <-> Brain (eeg_mix ±5%)
+#   , / .  : Decrease / Increase Stochastic <-> Brain (stochastic ±0.05)
+#   0 / 5 / 9 : Presets (0% Sim WM | 50% Co-Pilot | 100% Pure Brain, 0% PRNG)
+#   d      : Toggle live 16-channel per-electrode uV RMS printout in terminal
+
+# Terminal 3 — Launch 60 FPS GPU Visualizer + GUI Sliders + Live HW Control + [D] Debug Bench:
 python3 neuro_wm_visualizer.py --fps 60
-
-# Microsecond GPU Benchmark + Q1.15 FPGA verification + Opset-18 ONNX export:
-python3 neuro_pedal_gpu.py --bench --compile --fpga-sim --export-onnx wm_jepa_core_npu.onnx
+# Keys in Visualizer: [D] Toggle 16-ch EEG/Spectrum/WM Bench | [C] Toggle Bottom Control Dock | [H] Toggle HUD | [1/2/3] Palettes
 ```
 
 ---
 
 ## 10. Scientific Bibliography & Verified DOIs
 
-1. <a id="ref-1"></a>**Belinskaia, A., Smetanin, N., Lebedev, M., & Ossadtchi, A. (2020).** *Short-delay neurofeedback facilitates training of the parietal alpha rhythm.* Journal of Neural Engineering, 17(6), 066012. [https://doi.org/10.1088/1741-2552/abc8d7](https://doi.org/10.1088/1741-2552/abc8d7)
-2. <a id="ref-2"></a>**Smetanin, N., Belinskaya, A., Lebedev, M., & Ossadtchi, A. (2020).** *Digital filters for low-latency quantification of brain rhythms in real time.* Journal of Neural Engineering, 17(4), 046022. [https://doi.org/10.1088/1741-2552/ab890f](https://doi.org/10.1088/1741-2552/ab890f)
-3. <a id="ref-3"></a>**Semenkov, I., Fedosov, N., Makarov, I., & Ossadtchi, A. (2023).** *Real-time low latency estimation of brain rhythms with deep neural networks.* Journal of Neural Engineering, 20(5), 056008. [https://doi.org/10.1088/1741-2552/acf7f3](https://doi.org/10.1088/1741-2552/acf7f3)
+1. <a id="ref-1"></a>**Belinskaia, A., Smetanin, N., Lebedev, M., & Ossadtchi, A. (2020).** *Short-delay neurofeedback facilitates training of the parietal alpha rhythm.* J. Neural Eng., 17(6), 066012. [https://doi.org/10.1088/1741-2552/abc8d7](https://doi.org/10.1088/1741-2552/abc8d7)
+2. <a id="ref-2"></a>**Smetanin, N., Belinskaya, A., Lebedev, M., & Ossadtchi, A. (2020).** *Digital filters for low-latency quantification of brain rhythms in real time.* J. Neural Eng., 17(4), 046022. [https://doi.org/10.1088/1741-2552/ab890f](https://doi.org/10.1088/1741-2552/ab890f)
+3. <a id="ref-3"></a>**Semenkov, I., Fedosov, N., Makarov, I., & Ossadtchi, A. (2023).** *Real-time low latency estimation of brain rhythms with deep neural networks.* J. Neural Eng., 20(5), 056008. [https://doi.org/10.1088/1741-2552/acf7f3](https://doi.org/10.1088/1741-2552/acf7f3)
 4. <a id="ref-4"></a>**Makarova, M., Fedosov, N., Nekrasova, J., & Ossadtchi, A. (2025).** *Hardware-enabled low latency rhythmic brain state tracking for brain stimulation applications (HarPULL).* NeuroImage, 319, 121437. [https://doi.org/10.1016/j.neuroimage.2025.121437](https://doi.org/10.1016/j.neuroimage.2025.121437)
-5. <a id="ref-5"></a>**Smetanin, N., Volkova, K., Zabodaev, S., Lebedev, M. A., & Ossadtchi, A. (2018).** *NFBLab—A Versatile Software for Neurofeedback and Brain-Computer Interface Research.* Frontiers in Neuroinformatics, 12, 100. [https://doi.org/10.3389/fninf.2018.00100](https://doi.org/10.3389/fninf.2018.00100)
-6. <a id="ref-6"></a>**Bruña, R., Maestú, F., & Pereda, E. (2018).** *Phase Locking Value revisited: teaching new tricks to an old dog.* Journal of Neural Engineering, 15(5), 056011. [https://doi.org/10.1088/1741-2552/aacfe4](https://doi.org/10.1088/1741-2552/aacfe4)
-7. <a id="ref-7"></a>**Miller, E. K., Lundqvist, M., & Bastos, A. M. (2018).** *Working Memory 2.0.* Neuron, 100(2), 463–475. [https://doi.org/10.1016/j.neuron.2018.09.023](https://doi.org/10.1016/j.neuron.2018.09.023)
-8. <a id="ref-8"></a>**Bastos, A. M., Vezoli, J., Bosman, C. A., Schoffelen, J.-M., Oostenveld, R., Dowdall, J. R., De Weerd, P., Kennedy, H., & Fries, P. (2015).** *Visual areas exert feedforward and feedback influences through distinct frequency channels.* Neuron, 85(2), 390–401. [https://doi.org/10.1016/j.neuron.2014.12.018](https://doi.org/10.1016/j.neuron.2014.12.018)
-9. <a id="ref-9"></a>**Bastos, A. M., Lundqvist, M., Waite, A. S., Kopell, N., & Miller, E. K. (2020).** *Layer and rhythm specificity for predictive routing.* PNAS, 117(49), 31459–31469. [https://doi.org/10.1073/pnas.2014868117](https://doi.org/10.1073/pnas.2014868117)
-10. <a id="ref-10"></a>**Bastos, A. M., Usrey, W. M., Adams, R. A., Mangun, G. R., Fries, P., & Friston, K. J. (2012).** *Canonical microcircuits for predictive coding.* Neuron, 76(4), 695–711. [https://doi.org/10.1016/j.neuron.2012.10.038](https://doi.org/10.1016/j.neuron.2012.10.038)
-11. <a id="ref-11"></a>**Ding, N., Melloni, L., Zhang, H., Tian, X., & Poeppel, D. (2016).** *Cortical tracking of hierarchical linguistic structures in connected speech.* Nature Neuroscience, 19(1), 158–164. [https://doi.org/10.1038/nn.4186](https://doi.org/10.1038/nn.4186)
-12. <a id="ref-12"></a>**Fan, Y., Wang, M., Ding, N., & Luo, H. (2024).** *Two-dimensional neural geometry underpins hierarchical organization of sequence in human working memory.* Nature Human Behaviour, 8, 2150–2163. [https://doi.org/10.1038/s41562-024-02047-8](https://doi.org/10.1038/s41562-024-02047-8)
-13. <a id="ref-13"></a>**Chen, J., Zhang, C., Hu, P., Min, B., & Wang, L. (2024).** *Flexible control of sequence working memory in the macaque frontal cortex.* Neuron, 112(20), 3502–3514. [https://doi.org/10.1016/j.neuron.2024.07.024](https://doi.org/10.1016/j.neuron.2024.07.024)
-14. <a id="ref-14"></a>**Colgin, L. L., Denninger, T., Fyhn, M., Hafting, T., Bonnevie, T., Jensen, O., Moser, M.-B., & Moser, E. I. (2009).** *Frequency of gamma oscillations routes flow of information in the hippocampus.* Nature, 462(7271), 353–357. [https://doi.org/10.1038/nature08573](https://doi.org/10.1038/nature08573)
-15. <a id="ref-15"></a>**Bieri, K. W., Bobbitt, K. N., & Colgin, L. L. (2014).** *Slow and fast gamma rhythms coordinate different spatial coding modes in hippocampal place cells.* Neuron, 82(3), 670–681. [https://doi.org/10.1016/j.neuron.2014.03.013](https://doi.org/10.1016/j.neuron.2014.03.013)
-16. <a id="ref-16"></a>**Lisman, J. E., & Jensen, O. (2013).** *The theta-gamma neural code.* Neuron, 77(6), 1002–1016. [https://doi.org/10.1016/j.neuron.2013.03.007](https://doi.org/10.1016/j.neuron.2013.03.007)
-17. <a id="ref-17"></a>**Dickey, C. W., Verzhbinsky, I. A., Jiang, X., Rosen, B. Q., Kajfez, S., Stedelin, B., Shih, J. J., Ben-Haim, S., Raslan, A. M., Eskandar, E. N., Gonzalez-Martinez, J., Cash, S. S., & Halgren, E. (2022).** *Widespread ripples synchronize human cortical activity during sleep, waking, and memory recall.* PNAS, 119(28), e2107797119. [https://doi.org/10.1073/pnas.2107797119](https://doi.org/10.1073/pnas.2107797119)
-18. <a id="ref-18"></a>**Hawkins, J., Ahmad, S., & Cui, Y. (2017).** *A Theory of How Columns in the Neocortex Enable Learning the Structure of the World.* Frontiers in Neural Circuits, 11:81. [https://doi.org/10.3389/fncir.2017.00081](https://doi.org/10.3389/fncir.2017.00081)
-19. <a id="ref-19"></a>**Hawkins, J., Leadholm, N., & Clay, V. (2025/2026).** *The Thousand Brains Theory 2.0: An Extension for the Long-Range Connections of the Neocortical Heterarchy.* arXiv:2507.05888 [q-bio.NC]. [https://doi.org/10.48550/arXiv.2507.05888](https://doi.org/10.48550/arXiv.2507.05888)
-20. <a id="ref-20"></a>**Sadtler, P. T., Quick, K. M., Golub, M. D., Chase, S. M., Ryu, S. I., Tyler-Kabara, E. C., Yu, B. M., & Batista, A. P. (2014).** *Neural constraints on learning.* Nature, 512(7515), 423–426. [https://doi.org/10.1038/nature13665](https://doi.org/10.1038/nature13665)
-21. <a id="ref-21"></a>**Gao, R., van den Brink, R. L., Pfeffer, T., & Voytek, B. (2020).** *Neuronal timescales are functionally dynamic and shaped by cortical microarchitecture.* eLife, 9, e61277. [https://doi.org/10.7554/eLife.61277](https://doi.org/10.7554/eLife.61277)
-22. <a id="ref-22"></a>**Lee, H. S., Schreiner, L., Jo, S.-H., Sieghartsleitner, S., Jordan, M., Pretl, H., Guger, C., & Park, H.-S. (2022).** *Individual finger movement decoding using a novel ultra-high-density electroencephalography-based brain-computer interface system.* Frontiers in Neuroscience, 16:1009878. [https://doi.org/10.3389/fnins.2022.1009878](https://doi.org/10.3389/fnins.2022.1009878)
-23. <a id="ref-23"></a>**Capilla, A., Arana, L., García-Huéscar, M., Melcón, M., Gross, J., & Campo, P. (2022).** *The natural frequencies of the resting human brain: An MEG-based atlas.* NeuroImage, 258, 119373. [https://doi.org/10.1016/j.neuroimage.2022.119373](https://doi.org/10.1016/j.neuroimage.2022.119373)
-24. <a id="ref-24"></a>**Keitel, A., & Gross, J. (2016).** *Individual Human Brain Areas Can Be Identified from Their Characteristic Spectral Activation Fingerprints.* PLOS Biology, 14(6), e1002498. [https://doi.org/10.1371/journal.pbio.1002498](https://doi.org/10.1371/journal.pbio.1002498)
-25. <a id="ref-25"></a>**Frelih, T., Matkovič, A., Mlinarič, T., Bon, J., & Repovš, G. (2024/2025).** *Modulation of aperiodic EEG activity provides sensitive index of cognitive state changes during working memory task.* eLife, 13, RP101071. [https://doi.org/10.7554/eLife.101071](https://doi.org/10.7554/eLife.101071)
-26. <a id="ref-26"></a>**Luo, C., & Ester, E. F. (2025).** *Traveling waves link human visual and frontal cortex during working memory-guided behavior.* PNAS, 122(27), e2501342122. [https://doi.org/10.1073/pnas.2501342122](https://doi.org/10.1073/pnas.2501342122)
-27. <a id="ref-27"></a>**Zeng, T., Hilla, Y., Peylo, C., Taylor, P., Imbach, L., Sarnthein, J., Alamia, A., & Sauseng, P. (2026).** *Traveling brain waves support flexible storage of human working memory.* bioRxiv. [https://doi.org/10.1101/2026.10.11.723309](https://doi.org/10.1101/2026.10.11.723309)
+5. <a id="ref-6"></a>**Bruña, R., Maestú, F., & Pereda, E. (2018).** *Phase Locking Value revisited: teaching new tricks to an old dog.* J. Neural Eng., 15(5), 056011. [https://doi.org/10.1088/1741-2552/aacfe4](https://doi.org/10.1088/1741-2552/aacfe4)
+6. <a id="ref-7"></a>**Miller, E. K., Lundqvist, M., & Bastos, A. M. (2018).** *Working Memory 2.0.* Neuron, 100(2), 463–475. [https://doi.org/10.1016/j.neuron.2018.09.023](https://doi.org/10.1016/j.neuron.2018.09.023)
+7. <a id="ref-11"></a>**Ding, N., Melloni, L., Zhang, H., Tian, X., & Poeppel, D. (2016).** *Cortical tracking of hierarchical linguistic structures in connected speech.* Nature Neuroscience, 19(1), 158–164. [https://doi.org/10.1038/nn.4186](https://doi.org/10.1038/nn.4186)
+8. <a id="ref-12"></a>**Fan, Y., Wang, M., Ding, N., & Luo, H. (2024).** *Two-dimensional neural geometry underpins hierarchical organization of sequence in human working memory.* Nature Human Behaviour, 8, 2150–2163. [https://doi.org/10.1038/s41562-024-02047-8](https://doi.org/10.1038/s41562-024-02047-8)
+9. <a id="ref-13"></a>**Chen, J., Zhang, C., Hu, P., Min, B., & Wang, L. (2024).** *Flexible control of sequence working memory in the macaque frontal cortex.* Neuron, 112(20), 3502–3514. [https://doi.org/10.1016/j.neuron.2024.07.024](https://doi.org/10.1016/j.neuron.2024.07.024)
+10. <a id="ref-15"></a>**Bieri, K. W., Bobbitt, K. N., & Colgin, L. L. (2014).** *Slow and fast gamma rhythms coordinate different spatial coding modes in hippocampal place cells.* Neuron, 82(3), 670–681. [https://doi.org/10.1016/j.neuron.2014.03.013](https://doi.org/10.1016/j.neuron.2014.03.013)
+11. <a id="ref-17"></a>**Dickey, C. W., et al. (2022).** *Widespread ripples synchronize human cortical activity during sleep, waking, and memory recall.* PNAS, 119(28), e2107797119. [https://doi.org/10.1073/pnas.2107797119](https://doi.org/10.1073/pnas.2107797119)
+12. <a id="ref-19"></a>**Hawkins, J., Leadholm, N., & Clay, V. (2025/2026).** *The Thousand Brains Theory 2.0: An Extension for the Long-Range Connections of the Neocortical Heterarchy.* arXiv:2507.05888. [https://doi.org/10.48550/arXiv.2507.05888](https://doi.org/10.48550/arXiv.2507.05888)
+13. <a id="ref-21"></a>**Gao, R., van den Brink, R. L., Pfeffer, T., & Voytek, B. (2020).** *Neuronal timescales are functionally dynamic and shaped by cortical microarchitecture.* eLife, 9, e61277. [https://doi.org/10.7554/eLife.61277](https://doi.org/10.7554/eLife.61277)
+14. <a id="ref-23"></a>**Capilla, A., et al. (2022).** *The natural frequencies of the resting human brain: An MEG-based atlas.* NeuroImage, 258, 119373. [https://doi.org/10.1016/j.neuroimage.2022.119373](https://doi.org/10.1016/j.neuroimage.2022.119373)
+15. <a id="ref-26"></a>**Luo, C., & Ester, E. F. (2025).** *Traveling waves link human visual and frontal cortex during working memory–guided behavior.* PNAS, 122(30), e2415573122. [https://doi.org/10.1073/pnas.2415573122](https://doi.org/10.1073/pnas.2415573122)
+16. <a id="ref-28"></a>**Han, H.-B., Brincat, S. L., Buschman, T. J., & Miller, E. K. (2026).** *Working memory readout varies with frontal theta rhythms.* Neuron, 114, 1–8. [https://doi.org/10.1016/j.neuron.2025.09.031](https://doi.org/10.1016/j.neuron.2025.09.031)
+17. <a id="ref-29"></a>**Yang, B., & Yu, S. (2026).** *Orthogonal-rotational dynamics supports efficient encoding and updating for streaming information in working memory.* J. Neurosci., 46(3), e2220242025. [https://doi.org/10.1523/JNEUROSCI.2220-24.2025](https://doi.org/10.1523/JNEUROSCI.2220-24.2025)
+18. <a id="ref-30"></a>**Li, J., Chen, J., Zhang, C., Tang, C., Xie, Y., & Wang, L. (2025).** *Flexible use of limited resources for sequence working memory in macaque prefrontal cortex.* Nature Communications, 16, 10386. [https://doi.org/10.1038/s41467-025-65423-w](https://doi.org/10.1038/s41467-025-65423-w)
+19. <a id="ref-31"></a>**D'Agostino, F., Gilbert, A., Keller, S., Kapoor, J., Reategui, N., ... Bethge, M., Tolias, A. S., & Willeke, K. F. (2026).** *Evaluating Neural Data Tokenizers: A Framework for Assessing Learned Representations of Spiking Activity.* NeurIPS 2026 (Track on Evaluations and Datasets). [https://github.com/enigma-brain/ntt](https://github.com/enigma-brain/ntt)
+20. <a id="ref-32"></a>**Balestriero, R., & LeCun, Y. (2025).** *LeJEPA: Provable and scalable self-supervised learning without the heuristics (SIGReg).* arXiv preprint.
 
