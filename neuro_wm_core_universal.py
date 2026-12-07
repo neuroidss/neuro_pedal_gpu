@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""23,040-D Full-Rank Biological JEPA & Activity-Silent Working Memory Core (100% GPU, Zero Signal Alteration)."""
+"""23,040-D Pure-Phase Biological JEPA & Stationary Causal Working Memory Core (100% GPU, Zero Amplitude Gating)."""
 
 from __future__ import annotations
 import math
@@ -33,7 +33,7 @@ from neuro_wm_geometry import (
 
 
 class CanonicalJEPAWMCore(nn.Module):
-    """Full-rank 23,040-D Activity-Silent WM Core (strictly preserves unaltered raw ADC signal)."""
+    """Full-rank 23,040-D Pure-Phase Stationary Causal WM Core (strictly preserves unaltered raw ADC signal)."""
 
     def __init__(
         self,
@@ -41,7 +41,7 @@ class CanonicalJEPAWMCore(nn.Module):
         gain_pga: float = 32.0,
         region: str = "FCz",
         fpga_sim_q15: bool = False,
-        alpha_vel: float = 0.22,
+        alpha_vel: float = 0.25,
         alpha_pred: float = 0.08,
         mains_hz: float = 50.0,
         device: str | torch.device | None = None,
@@ -59,7 +59,6 @@ class CanonicalJEPAWMCore(nn.Module):
         self.alpha_vel = float(alpha_vel)
         self.alpha_pred = float(alpha_pred)
 
-        # Analysis-only 50 Hz (Q=6) & 100 Hz (Q=12) IIR Notch (raw ADC ring is NEVER modified!)
         self.n50_b0, self.n50_b1, self.n50_b2, self.n50_a1, self.n50_a2 = build_notch_biquad_coeffs(mains_hz, self.eeg_fs, q=6.0)
         self.n100_b0, self.n100_b1, self.n100_b2, self.n100_a1, self.n100_a2 = build_notch_biquad_coeffs(mains_hz * 2.0, self.eeg_fs, q=12.0)
 
@@ -69,12 +68,11 @@ class CanonicalJEPAWMCore(nn.Module):
             self.register_buffer(f"{pfx}_s", s.view(1, 1))
             self.register_buffer(f"{pfx}_g", g.view(1, 1))
 
-        mu_g = torch.linspace(0.0, 2.0 * math.pi * (1.0 - 1.0 / G_DELTA_SLOTS), G_DELTA_SLOTS)
-        nu_l = torch.linspace(0.0, 2.0 * math.pi * (1.0 - 1.0 / L_THETA_SLOTS), L_THETA_SLOTS)
-        self.register_buffer("cos_mu_G", torch.cos(mu_g))
-        self.register_buffer("sin_mu_G", torch.sin(mu_g))
-        self.register_buffer("cos_nu_L", torch.cos(nu_l))
-        self.register_buffer("sin_nu_L", torch.sin(nu_l))
+        # Stationary Causal 32-Slot Cascade (Slot [3,7]=31 is NOW 8ms, Slot [0,0]=0 is -550ms Downbeat Anchor)
+        s_idx_32 = torch.arange(32, dtype=torch.float32)
+        tau_32 = 0.008 * ((0.550 / 0.008) ** ((31.0 - s_idx_32) / 31.0))
+        causal_alphas = (1.0 - torch.exp(-1.0 / (self.eeg_fs * tau_32).clamp(min=1.0))).clamp(0.005, 0.85)
+        self.register_buffer("causal_alphas_4x8x1", causal_alphas.view(G_DELTA_SLOTS, L_THETA_SLOTS, 1))
 
         f_delta = torch.linspace(1.1, 3.4, BINS_PER_GROUP)
         f_theta = torch.linspace(3.8, 8.4, BINS_PER_GROUP)
@@ -110,7 +108,7 @@ class CanonicalJEPAWMCore(nn.Module):
         self.register_buffer("freqs_24", freqs_48[:24].clone())
         self.register_buffer("x_f24", torch.log(freqs_48[:24]) - mean_log_f6)
 
-        tau_48 = torch.tensor([0.110, 0.060, 0.040, 0.025, 0.020, 0.018]).repeat_interleave(BINS_PER_GROUP)
+        tau_48 = torch.tensor([0.090, 0.045, 0.032, 0.020, 0.016, 0.014]).repeat_interleave(BINS_PER_GROUP)
         alpha_48 = (1.0 - torch.exp(-1.0 / (self.eeg_fs * tau_48).clamp(min=1.0))).clamp(0.015, 0.65).view(NUM_CONTENT_FREQS, 1)
         self.register_buffer("alpha_psi_48", alpha_48)
 
@@ -118,16 +116,16 @@ class CanonicalJEPAWMCore(nn.Module):
         self.alpha_dc = float(1.0 - math.exp(-2.0 * math.pi * 0.5 / self.eeg_fs))
         self.alpha_lp25 = float(min(0.40, 1.0 - math.exp(-2.0 * math.pi * 2.8 / self.eeg_fs)))
         self.alpha_lp30 = float(min(0.65, 1.0 - math.exp(-2.0 * math.pi * 28.0 / self.eeg_fs)))
-        self.eta_write = mk_a(0.025, 0.45)
+        self.eta_write = mk_a(0.018, 0.55)
         self.eta_clear = mk_a(0.180, 0.12)
         self.alpha_vel_base = mk_a(2.0, 0.03)
         self.alpha_burst = mk_a(0.80, 0.06)
-        self.alpha_band_env = mk_a(0.030, 0.20)
+        self.alpha_band_env = mk_a(0.025, 0.25)
         self.alpha_band_base = mk_a(2.0, 0.02)
         self.alpha_slope = mk_a(0.25, 0.10)
-        self.alpha_prosp = mk_a(0.12, 0.12)
+        self.alpha_prosp = mk_a(0.06, 0.22)
         self.alpha_sens_slow = mk_a(0.35, 0.08)
-        self.alpha_corip = mk_a(0.025, 0.35)
+        self.alpha_corip = mk_a(0.020, 0.40)
         self.alpha_ph_fast = mk_a(0.08, 0.15)
         self.alpha_ph_slow = mk_a(0.60, 0.04)
         self.alpha_dip_var = mk_a(4.0, 0.02)
@@ -175,6 +173,7 @@ class CanonicalJEPAWMCore(nn.Module):
         self.register_buffer("ux_136", (dx_136 / dist_136) / float(NUM_PAIRS_136))
         self.register_buffer("uy_136", (dy_136 / dist_136) / float(NUM_PAIRS_136))
         self.register_buffer("curl_w_136", curl_136 / float(NUM_PAIRS_136))
+        self.register_buffer("dip_pan_120", ((0.5 * (cx[i_idx] + cx[j_idx])) / 10.5).clamp(-0.88, 0.88))
 
         init_s = torch.ones(NUM_PAIRS) / math.sqrt(float(NUM_PAIRS))
         self.register_buffer("_zero_scalar", torch.tensor(0.0))
@@ -212,6 +211,7 @@ class CanonicalJEPAWMCore(nn.Module):
         self.register_buffer("coherence_gate", torch.tensor(0.0))
         self.register_buffer("dl_freq_hz", torch.tensor(2.2))
         self.register_buffer("th_freq_hz", torch.tensor(5.8))
+        self.register_buffer("th_dl_ratio", torch.tensor(2.5))
         self.register_buffer("dl_phase_01", torch.tensor(0.0))
         self.register_buffer("th_phase_01", torch.tensor(0.0))
 
@@ -222,9 +222,10 @@ class CanonicalJEPAWMCore(nn.Module):
         self.register_buffer("psi_ref_re", torch.zeros(NUM_CONTENT_FREQS, NUM_CHANNELS))
         self.register_buffer("psi_ref_im", torch.zeros(NUM_CONTENT_FREQS, NUM_CHANNELS))
 
-        self.register_buffer("dip_logp_4x120", torch.zeros(4, NUM_PAIRS))
-        self.register_buffer("dip_osc_mean_4x120", torch.zeros(4, NUM_PAIRS))
-        self.register_buffer("dip_osc_var_4x120", torch.full((4, NUM_PAIRS), 0.25))
+        # Pure Phase Coherence Buffers (replacing log-amplitude dip_logp_4x120!)
+        self.register_buffer("dip_phase_coh_4x120", torch.zeros(4, NUM_PAIRS))
+        self.register_buffer("dip_phase_mean_4x120", torch.zeros(4, NUM_PAIRS))
+        self.register_buffer("dip_phase_var_4x120", torch.full((4, NUM_PAIRS), 0.06))
         self.register_buffer("gate_in_120", torch.full((NUM_PAIRS,), 0.5))
         self.register_buffer("clear_out_120", torch.zeros(NUM_PAIRS))
         self.register_buffer("prosp_120", torch.zeros(NUM_PAIRS))
@@ -249,11 +250,8 @@ class CanonicalJEPAWMCore(nn.Module):
         self.register_buffer("wm_gate_transfer", torch.tensor(0.0))
         self.register_buffer("slot_route_4", torch.full((G_DELTA_SLOTS,), 0.25))
 
-        self.register_buffer("rip_log_mean_16", torch.full((NUM_CHANNELS,), -6.0))
-        self.register_buffer("rip_log_var_16", torch.full((NUM_CHANNELS,), 0.5))
-        self.register_buffer("flank_log_mean_16", torch.full((NUM_CHANNELS,), -6.0))
-        self.register_buffer("flank_log_var_16", torch.full((NUM_CHANNELS,), 0.5))
-        self.register_buffer("corip_ch_16", torch.zeros(NUM_CHANNELS))
+        self.register_buffer("rip_coh_mean_120", torch.full((NUM_PAIRS,), 0.15))
+        self.register_buffer("rip_coh_var_120", torch.full((NUM_PAIRS,), 0.04))
         self.register_buffer("corip_frac", torch.tensor(0.0))
 
         self.register_buffer("C_ref_6x16", torch.zeros(NUM_BANDS, NUM_CHANNELS))
@@ -335,7 +333,7 @@ class CanonicalJEPAWMCore(nn.Module):
         self._sim_step.add_(float(n_samples))
         tc, ch, sx, sy = t.unsqueeze(1), self._sim_ch.unsqueeze(0), self._sim_x.unsqueeze(0), self._sim_y.unsqueeze(0)
         phi_dl = 2.0 * math.pi * (2.28 * tc + 0.08 * torch.sin(2.0 * math.pi * 0.05 * tc))
-        phi_th = 2.0 * phi_dl
+        phi_th = 2.6 * phi_dl
         beta_r = 0.45 + 0.55 * torch.relu(-torch.cos(0.5 * phi_dl))
         gam_g = 1.0 - 0.50 * beta_r
         pat_rot = torch.sin(2.0 * math.pi * 0.11 * tc)
@@ -371,13 +369,11 @@ class CanonicalJEPAWMCore(nn.Module):
         aud_tag: torch.Tensor | None = None,
         vis_tag: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        # STRICT SCIENTIFIC DATA INTEGRITY:
-        # Store 100% unaltered raw ADC signal (x_t). NEVER zero, clip, or mute any channel!
+        # 1. Preserve 100% unaltered raw ADC signal in last_raw_16 & eeg_ring_256x16
         self.last_raw_16.copy_(x_t)
         self.eeg_ring_256x16.copy_(torch.roll(self.eeg_ring_256x16, shifts=-1, dims=0))
         self.eeg_ring_256x16[-1].copy_(x_t)
 
-        # Read-only ADC rail diagnostic flag (does NOT alter signal!)
         sat_now = (x_t.abs() >= self.rail_uv_gpu).to(torch.float32)
         self.sat_mask_16.copy_(sat_now)
         self.sat_count.copy_(sat_now.sum())
@@ -385,7 +381,6 @@ class CanonicalJEPAWMCore(nn.Module):
         self.dc_state.add_(x_t - self.dc_state, alpha=self.alpha_dc)
         x_ac_raw = x_t - self.dc_state
 
-        # Analysis-only 50 Hz + 100 Hz IIR Notch (raw ring stays 100% untouched)
         y50 = self.n50_b0 * x_ac_raw + self.n50_z1
         n50_z1_next = self.n50_b1 * x_ac_raw - self.n50_a1 * y50 + self.n50_z2
         self.n50_z2.copy_(self.n50_b2 * x_ac_raw - self.n50_a2 * y50)
@@ -429,7 +424,7 @@ class CanonicalJEPAWMCore(nn.Module):
         if self.fpga_sim_q15:
             x_glob, x_th_glob, x_in = quantize_q15(x_glob), quantize_q15(x_th_glob), quantize_q15(x_in)
 
-        # 2. Kuramoto Delta & Drift-Free Theta PLLs
+        # 2. Pure-Phase Kuramoto Delta & Theta PLLs + Phase-Derivative Frequency Estimators
         nph_re = self.ph_c * self.z_ph_re - self.ph_s * self.z_ph_im + self.ph_g * x_glob
         nph_im = self.ph_s * self.z_ph_re + self.ph_c * self.z_ph_im
         self.z_ph_re.copy_(nph_re); self.z_ph_im.copy_(nph_im)
@@ -445,50 +440,66 @@ class CanonicalJEPAWMCore(nn.Module):
         self.z_th_re.copy_(nth_re); self.z_th_im.copy_(nth_im)
 
         dl_m2 = self.z_dl_re ** 2 + self.z_dl_im ** 2
-        u_dl = torch.rsqrt(dl_m2 + 1e-8)
+        u_dl = torch.rsqrt(dl_m2 + 1e-12)
         dl_kr, dl_ki = (self.z_dl_re * u_dl).mean(), (self.z_dl_im * u_dl).mean()
-        r_dl_now = torch.sqrt(dl_kr * dl_kr + dl_ki * dl_ki + 1e-8).clamp(0.0, 1.0)
+        r_dl_now = torch.sqrt(dl_kr * dl_kr + dl_ki * dl_ki + 1e-12).clamp(0.0, 1.0)
         p_dl_re, p_dl_im = dl_kr / (r_dl_now + 1e-6), dl_ki / (r_dl_now + 1e-6)
 
-        u_th = torch.rsqrt(self.z_th_re ** 2 + self.z_th_im ** 2 + 1e-8)
+        u_th = torch.rsqrt(self.z_th_re ** 2 + self.z_th_im ** 2 + 1e-12)
         th_kr, th_ki = (self.z_th_re * u_th).mean(), (self.z_th_im * u_th).mean()
-        r_th_now = torch.sqrt(th_kr * th_kr + th_ki * th_ki + 1e-8).clamp(0.0, 1.0)
+        r_th_now = torch.sqrt(th_kr * th_kr + th_ki * th_ki + 1e-12).clamp(0.0, 1.0)
         p_th_re, p_th_im = th_kr / (r_th_now + 1e-6), th_ki / (r_th_now + 1e-6)
+
+        # Pure phase-velocity frequency: d(phi)/dt = atan2(Im(P_t * P_{t-1}^*), Re(P_t * P_{t-1}^*)) * fs / 2pi
+        dphi_dl = torch.atan2(
+            p_dl_im * self.prev_p_dl_re - p_dl_re * self.prev_p_dl_im,
+            p_dl_re * self.prev_p_dl_re + p_dl_im * self.prev_p_dl_im,
+        )
+        dphi_th = torch.atan2(
+            p_th_im * self.prev_p_th_re - p_th_re * self.prev_p_th_im,
+            p_th_re * self.prev_p_th_re + p_th_im * self.prev_p_th_im,
+        )
+        inst_dl_hz = (dphi_dl.abs() * (self.eeg_fs / (2.0 * math.pi))).clamp(0.8, 3.5)
+        inst_th_hz = (dphi_th.abs() * (self.eeg_fs / (2.0 * math.pi))).clamp(3.5, 9.5)
+
+        self.prev_p_dl_re.copy_(p_dl_re); self.prev_p_dl_im.copy_(p_dl_im)
+        self.prev_p_th_re.copy_(p_th_re); self.prev_p_th_im.copy_(p_th_im)
 
         self.R_delta.lerp_(r_dl_now, 0.05)
         self.R_theta.lerp_(r_th_now, 0.05)
-        self.coherence_gate.lerp_((torch.sqrt(self.R_delta * self.R_theta + 1e-6) * 1.45 - 0.12).clamp(0.0, 1.0) * torch.tanh(self.rms_uv * 0.15), 0.08)
+        self.coherence_gate.lerp_((torch.sqrt(self.R_delta * self.R_theta + 1e-6) * 1.55 - 0.08).clamp(0.0, 1.0), 0.08)
 
         eog_amp = torch.sqrt(dl_m2.mean() + 1e-8)
         self.eog_base.lerp_(eog_amp, self.alpha_eog_base)
         self.eog_index.lerp_((torch.relu((eog_amp / (self.eog_base + 1e-4)) - 1.85) * torch.sigmoid(5.0 * (r_dl_now - 0.70)) * torch.tanh(self.rms_uv / 42.0)).clamp(0.0, 1.0), self.alpha_eog_idx)
 
-        self.prev_p_dl_re.copy_(p_dl_re); self.prev_p_dl_im.copy_(p_dl_im)
-        self.prev_p_th_re.copy_(p_th_re); self.prev_p_th_im.copy_(p_th_im)
-
-        # 3. 48x16 ENBW-Normalized Filterbank + 6 Filtered Band Waves
+        # 3. 48x16 Resonator Bank -> Project strictly onto unit circle P = Z / |Z| (ZERO amplitude!)
         n_re = self.c_rot * self.z_re - self.s_rot * self.z_im + self.g_in * x_in
         n_im = self.s_rot * self.z_re + self.c_rot * self.z_im
         if self.fpga_sim_q15:
             n_re, n_im = quantize_q15(n_re), quantize_q15(n_im)
         self.z_re.copy_(n_re); self.z_im.copy_(n_im)
 
+        mag2_48x16 = self.z_re ** 2 + self.z_im ** 2
+        inv_m = torch.rsqrt(mag2_48x16 + 1e-12)
+        p_re, p_im = self.z_re * inv_m, self.z_im * inv_m
+
+        # Pure phase band waves (from unit-circle p_re!)
         w6_now = torch.stack([
-            self.z_re[0:8].mean(), self.z_re[8:16].mean(), self.z_re[16:19].mean(),
-            self.z_re[19:24].mean(), self.z_re[24:32].mean(), self.z_re[32:40].mean(),
+            p_re[0:8].mean(), p_re[8:16].mean(), p_re[16:19].mean(),
+            p_re[19:24].mean(), p_re[24:32].mean(), p_re[32:40].mean(),
         ])
         self.band_ring_256x6.copy_(torch.roll(self.band_ring_256x6, shifts=-1, dims=0))
         self.band_ring_256x6[-1].copy_(w6_now)
 
-        mag2_48x16 = self.z_re ** 2 + self.z_im ** 2
-        inv_m = torch.rsqrt(mag2_48x16 + 1e-8)
-        p_re, p_im = self.z_re * inv_m, self.z_im * inv_m
+        # Pure Phase Kuramoto Synchronization per bin f in 0..47 (ZERO amplitude!)
+        plv_48 = torch.sqrt(p_re.mean(dim=1) ** 2 + p_im.mean(dim=1) ** 2 + 1e-12)
+        plv_6x8 = plv_48.view(NUM_BANDS, BINS_PER_GROUP)
 
+        # Read-only PSD kept strictly for DEBUG scope 1/f plot
         psd_48x16 = mag2_48x16 / self.enbw_gain_48.unsqueeze(1)
         psd_48 = psd_48x16.mean(dim=1)
         self.psd_48_ema.lerp_(psd_48, 0.08)
-        psd_6x8 = psd_48.view(NUM_BANDS, BINS_PER_GROUP)
-
         band_psd_6 = torch.stack([psd_48[0:8].mean(), psd_48[8:16].mean(), psd_48[16:19].mean(), psd_48[19:24].mean(), psd_48[24:32].mean(), psd_48[32:40].mean()])
         self.band_logp_ema.lerp_(torch.log(band_psd_6 + 1e-7), self.alpha_band_env)
         self.aperiodic_slope.lerp_((self.band_logp_ema * self.slope_w6).sum().clamp(-1.0, 4.5), self.alpha_slope)
@@ -496,40 +507,21 @@ class CanonicalJEPAWMCore(nn.Module):
         bumps_6 = torch.relu(self.band_logp_ema - (log_m6 - self.aperiodic_slope * self.x_f6))
         self.band_bumps_6.copy_(bumps_6)
 
-        flat_dl8 = torch.log(psd_48[0:8] + 1e-7) - (log_m6 - self.aperiodic_slope * self.x_f24[0:8])
-        flat_th8 = torch.log(psd_48[8:16] + 1e-7) - (log_m6 - self.aperiodic_slope * self.x_f24[8:16])
-        dl_hz_now = (torch.softmax(flat_dl8 * 3.5, dim=0) * self.freqs_24[0:8]).sum().clamp(1.1, 3.4)
-        th_hz_now = (torch.softmax(flat_th8 * 3.5, dim=0) * self.freqs_24[8:16]).sum().clamp(3.8, 8.4)
-        self.dl_freq_hz.lerp_(dl_hz_now, 0.025)
-        self.th_freq_hz.lerp_(th_hz_now, 0.030)
+        # Pure Phase-Coherence Frequency Estimators for Delta, Theta & Unbounded Theta/Delta Ratio!
+        plv_dl_hz = (torch.softmax(plv_48[0:8] * 5.0, dim=0) * self.freqs_24[0:8]).sum()
+        plv_th_hz = (torch.softmax(plv_48[8:16] * 5.0, dim=0) * self.freqs_24[8:16]).sum()
+        self.dl_freq_hz.lerp_((0.65 * plv_dl_hz + 0.35 * inst_dl_hz).clamp(0.9, 3.4), 0.035)
+        self.th_freq_hz.lerp_((0.65 * plv_th_hz + 0.35 * inst_th_hz).clamp(3.8, 8.6), 0.040)
+        self.th_dl_ratio.lerp_((self.th_freq_hz / self.dl_freq_hz.clamp(min=0.8)).clamp(1.5, 8.0), 0.05)
 
         dl_a = self.dl_phase_01 * (2.0 * math.pi)
-        self.dl_phase_01.add_((self.dl_freq_hz / self.eeg_fs) + (0.045 * self.R_delta) * (p_dl_im * torch.cos(dl_a) - p_dl_re * torch.sin(dl_a))).remainder_(1.0)
+        self.dl_phase_01.add_((self.dl_freq_hz / self.eeg_fs) + (0.055 * self.R_delta) * (p_dl_im * torch.cos(dl_a) - p_dl_re * torch.sin(dl_a))).remainder_(1.0)
         th_a = self.th_phase_01 * (2.0 * math.pi)
-        self.th_phase_01.add_((self.th_freq_hz / self.eeg_fs) + (0.060 * self.R_theta) * (p_th_im * torch.cos(th_a) - p_th_re * torch.sin(th_a))).remainder_(1.0)
+        self.th_phase_01.add_((self.th_freq_hz / self.eeg_fs) + (0.075 * self.R_theta) * (p_th_im * torch.cos(th_a) - p_th_re * torch.sin(th_a))).remainder_(1.0)
 
-        w_dl = torch.softmax(3.5 * (torch.cos(self.dl_phase_01 * 2.0 * math.pi) * self.cos_mu_G + torch.sin(self.dl_phase_01 * 2.0 * math.pi) * self.sin_mu_G), dim=0)
-        w_th = torch.softmax(4.0 * (torch.cos(self.th_phase_01 * 2.0 * math.pi) * self.cos_nu_L + torch.sin(self.th_phase_01 * 2.0 * math.pi) * self.sin_nu_L), dim=0)
-        self.w_delta_G.copy_(w_dl); self.w_theta_L.copy_(w_th)
+        self.nat_freq_hz.lerp_((torch.softmax(plv_48[:24] * 4.5, dim=0) * self.freqs_24).sum(), 0.04)
 
-        lp_4x16 = torch.log(torch.stack([
-            psd_48x16[16:19].mean(dim=0), psd_48x16[19:24].mean(dim=0),
-            psd_48x16[24:32].mean(dim=0), psd_48x16[32:40].mean(dim=0),
-        ], dim=0) + 1e-7)
-        lp_4x120 = 0.5 * (lp_4x16.index_select(1, self.pair_i_120) + lp_4x16.index_select(1, self.pair_j_120))
-        self.dip_logp_4x120.lerp_(lp_4x120, self.alpha_band_env)
-        d_osc = (self.dip_logp_4x120 - self.dip_logp_4x120.mean(dim=0, keepdim=True)) - self.dip_osc_mean_4x120
-        self.dip_osc_mean_4x120.add_(d_osc, alpha=self.alpha_band_base)
-        self.dip_osc_var_4x120.lerp_(d_osc * d_osc, self.alpha_band_base)
-        z4 = (d_osc * torch.rsqrt(self.dip_osc_var_4x120 + 0.05)).clamp(-3.5, 3.5)
-        b_al, b_be, b_sg, b_fg = z4[0], z4[1], z4[2], z4[3]
-        b_gam = torch.maximum(b_fg, b_sg)
-
-        bump_lobeta = torch.relu(torch.log(psd_48[19:21].mean() + 1e-7) - (log_m6 - self.aperiodic_slope * self.x_f24[19:21].mean()))
-        bump_hibeta = torch.relu(torch.log(psd_48[21:24].mean() + 1e-7) - (log_m6 - self.aperiodic_slope * self.x_f24[21:24].mean()))
-        self.nat_freq_hz.lerp_((torch.softmax(torch.relu(torch.log(psd_48[:24] + 1e-7) - (log_m6 - self.aperiodic_slope * self.x_f24)) * 3.5, dim=0) * self.freqs_24).sum(), 0.04)
-
-        # 4. Energy-Weighted 8-Bin ciPLV (120 + 16 REF dipoles) & 136-Dipole Traveling Waves
+        # 4. Pure Phase 8-Bin ciPLV (weighted by pure phase locking plv_6x8, ZERO amplitude!)
         c_re = torch.bmm(p_re.unsqueeze(2), p_re.unsqueeze(1)) + torch.bmm(p_im.unsqueeze(2), p_im.unsqueeze(1))
         c_im = torch.bmm(p_im.unsqueeze(2), p_re.unsqueeze(1)) - torch.bmm(p_re.unsqueeze(2), p_im.unsqueeze(1))
         self.psi_re.add_((c_re.reshape(NUM_CONTENT_FREQS, 256).index_select(1, self.flat_triu_120) - self.psi_re) * self.alpha_psi_48)
@@ -542,7 +534,7 @@ class CanonicalJEPAWMCore(nn.Module):
         self.psi_ref_re.add_(((p_re * p_ref_re + p_im * p_ref_im) - self.psi_ref_re) * self.alpha_psi_48)
         self.psi_ref_im.add_(((p_im * p_ref_re - p_re * p_ref_im) - self.psi_ref_im) * self.alpha_psi_48)
 
-        sub_w = (psd_6x8 + 1e-7) / (psd_6x8.sum(dim=1, keepdim=True) + 8e-7)
+        sub_w = (plv_6x8 + 1e-5) / (plv_6x8.sum(dim=1, keepdim=True) + 8e-5)
         psi_re_6 = (self.psi_re.view(NUM_BANDS, BINS_PER_GROUP, NUM_PAIRS) * sub_w.unsqueeze(-1)).sum(dim=1)
         psi_im_6 = (self.psi_im.view(NUM_BANDS, BINS_PER_GROUP, NUM_PAIRS) * sub_w.unsqueeze(-1)).sum(dim=1)
         C_6x120 = self._ciplv_real(psi_re_6, psi_im_6)
@@ -552,7 +544,7 @@ class CanonicalJEPAWMCore(nn.Module):
         )
         self.C_bands_6x120.copy_(C_6x120); self.C_ref_6x16.copy_(C_ref_6)
 
-        v_theta, v_beta, v_slowg, v_fastg, v_rip = C_6x120[1], C_6x120[2], C_6x120[3], C_6x120[4], C_6x120[5]
+        v_delta, v_theta, v_beta, v_slowg, v_fastg, v_rip = C_6x120[0], C_6x120[1], C_6x120[2], C_6x120[3], C_6x120[4], C_6x120[5]
         if bottomup_error_120 is not None:
             v_fastg = v_fastg + bottomup_error_120 * 0.45
 
@@ -564,39 +556,62 @@ class CanonicalJEPAWMCore(nn.Module):
         inv_wg = torch.rsqrt(wx_6[4] ** 2 + wy_6[4] ** 2 + 1e-8)
         self.wave_rel_cos_bg.lerp_(((wx_6[2] * inv_wb) * (wx_6[4] * inv_wg) + (wy_6[2] * inv_wb) * (wy_6[4] * inv_wg)).clamp(-1.0, 1.0), 0.08)
 
-        # 5. Activity-Silent Per-Dipole Push-Pull Gate & Multi-Band 23,040-D Cortical WM Write
+        # 5. Pure Phase Push-Pull Gate-In, Beta Clear-Out & SlowG/FastG Prospective Shift (ZERO amplitude!)
+        ci_48x120 = self._ciplv_real(self.psi_re, self.psi_im).abs()
+        coh_4x120 = torch.stack([
+            ci_48x120[16:19].mean(dim=0),
+            ci_48x120[19:24].mean(dim=0),
+            ci_48x120[24:32].mean(dim=0),
+            ci_48x120[32:40].mean(dim=0),
+        ], dim=0)
+        self.dip_phase_coh_4x120.lerp_(coh_4x120, self.alpha_band_env)
+        d_osc = (self.dip_phase_coh_4x120 - self.dip_phase_coh_4x120.mean(dim=0, keepdim=True)) - self.dip_phase_mean_4x120
+        self.dip_phase_mean_4x120.add_(d_osc, alpha=self.alpha_band_base)
+        self.dip_phase_var_4x120.lerp_(d_osc * d_osc, self.alpha_band_base)
+        z4 = (d_osc * torch.rsqrt(self.dip_phase_var_4x120 + 0.02)).clamp(-3.5, 3.5)
+        b_al, b_be, b_sg, b_fg = z4[0], z4[1], z4[2], z4[3]
+        b_gam = torch.maximum(b_fg, b_sg)
+
         p_beta_u = self._unit_vec(v_beta if topdown_beta_120 is None else (v_beta * 0.55 + topdown_beta_120 * 0.45))
         pred_err = self._unit_vec(v_fastg) - p_beta_u
-        err_120 = (pred_err.abs() * math.sqrt(float(NUM_PAIRS))).clamp(0.25, 1.60)
 
-        gate_in_now = torch.sigmoid(1.2 * (b_gam - 0.55 * b_be - 0.35 * b_al))
-        clear_drv = torch.relu(b_be - 0.45) * torch.relu(0.65 - b_gam)
+        gate_in_now = torch.sigmoid(1.5 * (b_gam - 0.55 * b_be - 0.35 * b_al))
+        clear_drv = torch.relu(b_be - 0.35) * torch.relu(0.65 - b_gam)
         tau_scale = (45.0 / self.int_tau_ms.clamp(15.0, 120.0)).clamp(0.40, 2.20)
-        clear_rate = (self.eta_clear * 0.45 * clear_drv * tau_scale).clamp(0.0, 0.06)
-        prosp_now = torch.tanh(0.9 * (b_sg - b_fg))
+        clear_rate = (self.eta_clear * 0.35 * clear_drv * tau_scale).clamp(0.0, 0.05)
+        prosp_now = torch.tanh(1.2 * (b_sg - b_fg))
 
-        self.gate_in_120.lerp_(gate_in_now, 0.15)
-        self.clear_out_120.lerp_(clear_drv.clamp(0.0, 1.0), 0.15)
+        self.gate_in_120.lerp_(gate_in_now, 0.22)
+        self.clear_out_120.lerp_(clear_drv.clamp(0.0, 1.0), 0.18)
         self.prosp_120.lerp_(prosp_now, self.alpha_prosp)
         self.wm_gate_in.copy_(self.gate_in_120.mean())
         self.wm_clear_out.copy_(self.clear_out_120.mean())
         self.prosp_mode.copy_(self.prosp_120.mean())
 
-        p_now = 0.5 * (1.0 + prosp_now)
+        # 6. STATIONARY CAUSAL 32-SLOT WORKING MEMORY UPDATE (Zero 1-Second Carrier Rotation!)
+        # Matches neuro_spectral_frontend.py & AmodalMontyColumnGPU:
+        # Every slot (g, l) is a stationary causal horizon, eliminating the 1-second parasitic rotation!
+        p_now = 0.5 * (1.0 + self.prosp_120)
         v_gam_now = (1.0 - p_now) * v_fastg + p_now * v_slowg
-        v_wm_now = 0.28 * v_theta + 0.24 * v_beta + 0.48 * v_gam_now
+        # Canonical 5-Rhythm Nested Drive (exact formula from neuro_monty_columns.py!)
+        nested_drive_120 = 0.20 * v_delta + 0.20 * v_theta + 0.15 * v_beta + 0.25 * v_gam_now + 0.20 * v_rip
 
-        write_gate_120 = 0.20 + 0.80 * torch.sigmoid(4.0 * (gate_in_now - 0.45))
-        eff_write = self.eta_write * err_120 * write_gate_120
-        write_GxLx120 = (w_dl[:, None] * w_th[None, :]).unsqueeze(-1) * eff_write.view(1, 1, NUM_PAIRS)
+        write_gate_120 = 0.25 + 0.75 * self.gate_in_120
+        eff_alpha_4x8x120 = self.causal_alphas_4x8x1 * write_gate_120.view(1, 1, NUM_PAIRS)
+        clear_mul = 1.0 - clear_rate.view(1, 1, NUM_PAIRS)
 
-        self.M_word_GxLx120.mul_(1.0 - clear_rate.view(1, 1, NUM_PAIRS))
-        self.M_bar_6xGxLx120.add_(write_GxLx120.unsqueeze(0) * (C_6x120[:, None, None, :] - self.M_bar_6xGxLx120))
-        self.M_word_GxLx120.add_(write_GxLx120 * (v_wm_now.view(1, 1, NUM_PAIRS) - self.M_word_GxLx120))
+        self.M_bar_6xGxLx120.mul_(clear_mul.unsqueeze(0)).add_(
+            eff_alpha_4x8x120.unsqueeze(0) * (C_6x120[:, None, None, :] - self.M_bar_6xGxLx120)
+        )
+        self.M_word_GxLx120.mul_(clear_mul).add_(
+            eff_alpha_4x8x120 * (nested_drive_120.view(1, 1, NUM_PAIRS) - self.M_word_GxLx120)
+        )
 
-        # 6. 120-D Trajectory & 89.5 Hz Anti-EMG Co-Ripples
-        S_cur = torch.einsum("g,gld->ld", w_dl, self.M_word_GxLx120)
-        z_past, z_now, z_fut = S_cur[0:2].mean(dim=0), S_cur[3:5].mean(dim=0), S_cur[6:8].mean(dim=0)
+        # 7. 120-D Trajectory referenced to Downbeat Slot [0,0] Anchor & Pure Phase Co-Ripples
+        S_cur = self.M_word_GxLx120[3]
+        z_past = self.M_word_GxLx120[0, 0]   # Downbeat Anchor (-550 ms)
+        z_now  = self.M_word_GxLx120[2, 4]   # Mid Horizon
+        z_fut  = self.M_word_GxLx120[3, 7]   # Instantaneous NOW (8 ms)
         raw_chord = z_fut - z_past
         self.v_chord_base.lerp_(raw_chord, self.alpha_vel_base)
         v_chord = raw_chord - self.v_chord_base
@@ -612,23 +627,18 @@ class CanonicalJEPAWMCore(nn.Module):
         self.v_temp_120.copy_((st_f - st_p) / (st_f + st_p + 1e-4))
         self.p_beta_120.copy_(p_beta_u); self.e_gamma_120.copy_(pred_err); self.c_rip_120.copy_(v_rip)
 
-        l_rip = torch.log(mag2_48x16[41:47].mean(dim=0) + 1e-7)
-        l_flk = torch.log(torch.maximum(mag2_48x16[32:35].mean(dim=0), mag2_48x16[47]) + 1e-7)
-        d_rip = l_rip - self.rip_log_mean_16
-        self.rip_log_mean_16.add_(d_rip, alpha=self.alpha_burst)
-        self.rip_log_var_16.lerp_(d_rip * d_rip, self.alpha_burst)
-        z_rip = (d_rip * torch.rsqrt(self.rip_log_var_16 + 0.05)).clamp(-3.5, 5.0)
-        d_flk = l_flk - self.flank_log_mean_16
-        self.flank_log_mean_16.add_(d_flk, alpha=self.alpha_burst)
-        self.flank_log_var_16.lerp_(d_flk * d_flk, self.alpha_burst)
-        z_flk = (d_flk * torch.rsqrt(self.flank_log_var_16 + 0.05)).clamp(-3.5, 5.0)
-        self.corip_ch_16.lerp_(torch.sigmoid(2.2 * (torch.relu(z_rip - 0.85 * torch.relu(z_flk)) - 1.6)), self.alpha_corip)
-        self.corip_frac.copy_(self.corip_ch_16.mean())
-        rip_plv = torch.sqrt(psi_re_6[5] ** 2 + psi_im_6[5] ** 2 + 1e-8).clamp(0.0, 1.0)
-        co_pair = self.corip_ch_16.index_select(0, self.pair_i_120) * self.corip_ch_16.index_select(0, self.pair_j_120)
-        self.burst_z_120.copy_((3.0 * co_pair * rip_plv * (1.0 + 2.0 * self.corip_frac)).clamp(0.0, 3.0))
+        # Pure Phase 89.5 Hz Co-Ripple Detection (Ripple PLV vs Flank PLV, zero amplitude!)
+        rip_plv_120 = torch.sqrt(psi_re_6[5] ** 2 + psi_im_6[5] ** 2 + 1e-8).clamp(0.0, 1.0)
+        flank_plv_120 = torch.sqrt(self.psi_re[32:35].mean(dim=0) ** 2 + self.psi_im[32:35].mean(dim=0) ** 2 + 1e-8)
+        rip_diff = (rip_plv_120 - 0.85 * flank_plv_120) - self.rip_coh_mean_120
+        self.rip_coh_mean_120.add_(rip_diff, alpha=self.alpha_burst)
+        self.rip_coh_var_120.lerp_(rip_diff * rip_diff, self.alpha_burst)
+        z_rip_120 = (rip_diff * torch.rsqrt(self.rip_coh_var_120 + 0.01)).clamp(0.0, 4.0)
+        corip_120 = torch.sigmoid(2.4 * (z_rip_120 - 1.15))
+        self.corip_frac.copy_(corip_120.mean())
+        self.burst_z_120.lerp_(corip_120 * 2.5, self.alpha_corip)
 
-        # 7. Factorized Content, Toroidal RDM, Sensory Subspace & Passive TRF/Region
+        # 8. Factorized Content, Toroidal RDM, Sensory Subspace & Passive TRF/Region
         mu_120 = self.M_word_GxLx120.mean(dim=(0, 1))
         u_G = self.M_word_GxLx120.mean(dim=1) - mu_120.unsqueeze(0)
         u_L = self.M_word_GxLx120.mean(dim=0) - mu_120.unsqueeze(0)
@@ -653,8 +663,8 @@ class CanonicalJEPAWMCore(nn.Module):
         q1 = self._unit_vec(u_G[1] - (u_G[1] * q0).sum() * q0)
         q2 = self._unit_vec(u_G[2] - (u_G[2] * q0).sum() * q0 - (u_G[2] * q1).sum() * q1)
         q3 = self._unit_vec(u_G[3] - (u_G[3] * q0).sum() * q0 - (u_G[3] * q1).sum() * q1 - (u_G[3] * q2).sum() * q2)
-        self.fastg_slow_120.lerp_(v_wm_now, self.alpha_sens_slow)
-        x_sens = v_wm_now - self.fastg_slow_120
+        self.fastg_slow_120.lerp_(nested_drive_120, self.alpha_sens_slow)
+        x_sens = nested_drive_120 - self.fastg_slow_120
         c0, c1, c2, c3 = (x_sens * q0).sum(), (x_sens * q1).sum(), (x_sens * q2).sum(), (x_sens * q3).sum()
         self.sens_novelty_120.copy_(x_sens - (c0 * q0 + c1 * q1 + c2 * q2 + c3 * q3))
         vaf = (c0 * c0 + c1 * c1 + c2 * c2 + c3 * c3) / ((x_sens * x_sens).sum() + 1e-6)
@@ -669,7 +679,7 @@ class CanonicalJEPAWMCore(nn.Module):
         self.ping_age_sec.copy_(torch.where(is_trig, torch.zeros_like(self.ping_age_sec), (self.ping_age_sec + 1.0 / self.eeg_fs).clamp(max=2.0)))
         v_pr = self._unit_vec(v_beta + v_slowg)
         self.ping_pre_120.copy_(torch.where(is_trig, v_pr, self.ping_pre_120))
-        self.ping_uG_120.copy_(torch.where(is_trig, self._unit_vec(torch.mv(u_G.T, w_dl)), self.ping_uG_120))
+        self.ping_uG_120.copy_(torch.where(is_trig, self._unit_vec(u_G[3]), self.ping_uG_120))
         self.ping_reactivation.add_(torch.exp(-0.5 * ((self.ping_age_sec - 0.330) / 0.065) ** 2) * 0.15 * ((torch.sqrt(((v_pr - self.ping_pre_120) ** 2).sum() + 1e-6) * 0.7 * (0.35 + 0.65 * (v_pr * self.ping_uG_120).sum().abs())).clamp(0.0, 1.0) - self.ping_reactivation))
 
         self.eeg_trf_hist_256x16.copy_(torch.roll(self.eeg_trf_hist_256x16, shifts=1, dims=0))
@@ -693,21 +703,14 @@ class CanonicalJEPAWMCore(nn.Module):
             prob_buf.lerp_(torch.sigmoid(1.25 * (t_z - 1.35)) * has_t, 0.06)
 
         f_int, f_sl, f_eog, nf = (self.int_tau_ms - 45.0) / 30.0, self.aperiodic_slope - 1.0, self.eog_index, self.nat_freq_hz
-        aud_ev = self.prob_listening * (self.aud_track_z / 3.0).clamp(0.0, 2.0)
-        vis_ev = self.prob_watching * (self.vis_track_z / 3.0).clamp(0.0, 2.0)
-        ve = vis_ev * torch.exp(-0.5 * ((self.vis_lag_ms - 85.0) / 30.0) ** 2)
-        vm = vis_ev * torch.exp(-0.5 * ((self.vis_lag_ms - 140.0) / 35.0) ** 2)
-        vl = vis_ev * torch.exp(-0.5 * ((self.vis_lag_ms - 190.0) / 40.0) ** 2)
-        am = aud_ev * torch.exp(-0.5 * ((self.aud_lag_ms - 115.0) / 35.0) ** 2)
-        al = aud_ev * torch.exp(-0.5 * ((self.aud_lag_ms - 180.0) / 40.0) ** 2)
-        b_th, b_al_b, b_gm = bumps_6[1], bumps_6[2], 0.5 * (bumps_6[4] + bumps_6[5])
+        b_th, b_al_b, b_be_b, b_gm = bumps_6[1], bumps_6[2], bumps_6[3], 0.5 * (bumps_6[4] + bumps_6[5])
         sc = torch.stack([
-            2.1 * b_al_b - 1.4 * f_int - 2.4 * f_eog - 0.7 * bump_hibeta - 0.6 * f_sl + 0.4 * b_gm - 0.45 * (nf - 10.0).abs() / 4.0 + 2.8 * ve - 0.6 * am,
-            1.4 * b_al_b + 1.3 * bump_lobeta - 0.4 * f_int.abs() - 1.9 * f_eog - 0.40 * (nf - 12.5).abs() / 5.0 + 2.2 * vm + 0.6 * am,
-            1.6 * bump_lobeta + 1.6 * bump_hibeta - 1.5 * f_eog - 0.4 * f_int.abs() - 0.40 * (nf - 18.0).abs() / 6.0 + 1.4 * am,
-            1.7 * b_th + 0.5 * f_int - 0.5 * (f_eog - 0.22).abs() - 0.7 * b_al_b - 0.35 * (nf - 6.5).abs() / 4.0 + 2.4 * am + 0.6 * vl,
-            1.9 * bump_hibeta + 0.9 * f_int + 0.6 * f_sl + 0.5 * f_eog - 1.0 * b_al_b - 0.40 * (nf - 22.0).abs() / 6.0 + 1.5 * al + 1.2 * vl,
-            2.6 * f_eog + 1.5 * f_int + 1.1 * b_th + 0.8 * f_sl - 1.3 * b_al_b - 0.8 * bump_hibeta + 1.2 * al + 1.2 * vl,
+            2.1 * b_al_b - 1.4 * f_int - 2.4 * f_eog - 0.7 * b_be_b + 0.4 * b_gm,
+            1.4 * b_al_b + 1.2 * b_be_b - 1.9 * f_eog,
+            1.8 * b_be_b - 1.5 * f_eog - 0.40 * (nf - 18.0).abs() / 6.0,
+            1.7 * b_th + 0.5 * f_int - 0.7 * b_al_b + 1.8 * self.prob_listening,
+            1.9 * b_be_b + 0.9 * f_int + 0.6 * f_sl - 1.0 * b_al_b,
+            2.6 * f_eog + 1.5 * f_int + 1.1 * b_th - 1.3 * b_al_b,
         ])
         self.region_probs_6.lerp_(torch.softmax(sc, dim=0), self.alpha_region)
         rmax, rarg = torch.max(self.region_probs_6, dim=0)

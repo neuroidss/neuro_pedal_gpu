@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dual-Gradient Pro-DJ Embedding-Psytrance Host + Zero-Copy GUI Control & 16-ch EEG Debug Bus."""
+"""Zero-Reduction 23,040-D Pure-Phase & Feigenbaum 4.6692 Host + Zero-Copy GUI Control."""
 
 from __future__ import annotations
 import os
@@ -146,11 +146,12 @@ def build_compiled_cuda_graphs(core, pedal, test_pluck, enable_compile, stream):
 
 
 def main():
-    p = argparse.ArgumentParser(description="Dual-Gradient Pro-DJ Embedding-Psytrance + EEG Debugger")
+    p = argparse.ArgumentParser(description="Zero-Reduction 23,040-D Pure-Phase & Feigenbaum 4.6692 Synth")
     p.add_argument("--mode", type=str, default="psytrance", choices=["psytrance", "generator", "accompaniment"])
     p.add_argument("--style", type=str, default="forest")
     p.add_argument("--eeg-mix", type=float, default=0.0)
     p.add_argument("--stochastic", type=float, default=0.50)
+    p.add_argument("--complexity", type=float, default=0.35, help="Feigenbaum 4.6692 Fractal Complexity Phi in [0.0..1.0]")
     p.add_argument("--emu-bpm", type=float, default=138.0)
     p.add_argument("--eeg-source", type=str, default="sim", choices=["sim", "serial", "lsl"])
     p.add_argument("--serial-port", type=str, default="/dev/ttyACM0")
@@ -182,7 +183,6 @@ def main():
 
     out_dev, out_dev_name = select_audio_output_device(sd, args.audio_device)
 
-    # Auto-read live PGA gain from direct_ble_to_lsl.py if running!
     init_gain = float(args.gain)
     if os.path.exists(HW_STATE_FILE):
         try:
@@ -201,7 +201,7 @@ def main():
     )
     pedal = GPUCoherentNeuroPedal(
         audio_fs=args.audio_fs, block_size=args.block_size, mode=args.mode, style=args.style,
-        eeg_mix=args.eeg_mix, stochastic=args.stochastic, emu_bpm=args.emu_bpm,
+        eeg_mix=args.eeg_mix, stochastic=args.stochastic, complexity=args.complexity, emu_bpm=args.emu_bpm,
         wet_mix=args.wet, min_gate=args.min_gate, fpga_sim_q15=args.fpga_sim, device=device,
     )
 
@@ -213,6 +213,7 @@ def main():
         vram_bus.meta_64[59].fill_(float(args.stochastic))
         vram_bus.meta_64[60].fill_(float(args.wet))
         vram_bus.meta_64[61].fill_(float(init_gain))
+        vram_bus.meta_64[63].fill_(float(args.complexity))
 
     raw_byte_q, raw_float_q = deque(maxlen=64), deque(maxlen=64)
     lsl_meta = {"is_int32": False, "connected": False, "rx_samples": 0}
@@ -229,6 +230,7 @@ def main():
         "stats": [0.0] * NUM_TELEMETRY,
         "ch_rms": [0.0] * NUM_CHANNELS,
         "mix": float(args.eeg_mix), "stoch": float(args.stochastic),
+        "comp": float(args.complexity),
         "mastery": float(args.eeg_mix), "debug_eeg": bool(args.debug_eeg),
         "audio_mode": "callback", "eeg_live_rx": 0, "hw_mtime": 0.0,
     }
@@ -261,15 +263,18 @@ def main():
                 with ctx(), torch.no_grad():
                     if vram_bus is not None:
                         sv.copy_(vram_bus.meta_64[62], non_blocking=True)
-                        # Zero-copy live slider control from neuro_wm_visualizer.py GUI!
                         if (shared["ticks"] & 15) == 0:
                             ctrl_flag = float(vram_bus.meta_64[57].item())
                             if ctrl_flag > 0.5:
                                 pedal.eeg_mix_gpu.copy_(vram_bus.meta_64[58].clamp(0.0, 1.0), non_blocking=True)
                                 pedal.stochastic_gpu.copy_(vram_bus.meta_64[59].clamp(0.0, 1.0), non_blocking=True)
                                 pedal.wet_mix = float(vram_bus.meta_64[60].clamp(0.0, 1.0).item())
+                                c_val = vram_bus.meta_64[63].clamp(0.0, 1.0)
+                                pedal.complexity_gpu.copy_(c_val, non_blocking=True)
+                                pedal.emulator.complexity_gpu.copy_(c_val, non_blocking=True)
                                 shared["mix"] = float(vram_bus.meta_64[58].item())
                                 shared["stoch"] = float(vram_bus.meta_64[59].item())
+                                shared["comp"] = float(c_val.item())
                                 shared["mastery"] = shared["mix"]
                                 vram_bus.meta_64[57].zero_()
 
@@ -316,7 +321,6 @@ def main():
                         vram_bus.meta_64[50:54].copy_(core.slot_route_4, non_blocking=True)
                         vram_bus.meta_64[54:57].copy_(pedal.static_stats_64[38:41], non_blocking=True)
                         vram_bus.ripple_dag_5x16x16[1].copy_(core.neural_rdm_16x16, non_blocking=True)
-                        # Zero-copy 16-ch EEG ring, 6-band wave ring, 48-bin PSD & WM Debug bus
                         vram_bus.monty_l23_5x4096[0].copy_(core.eeg_ring_256x16.reshape(4096), non_blocking=True)
                         vram_bus.monty_l23_5x4096[1, 0:1536].copy_(core.band_ring_256x6.reshape(1536), non_blocking=True)
                         vram_bus.monty_l23_5x4096[2, 0:48].copy_(core.psd_48_ema, non_blocking=True)
@@ -385,8 +389,8 @@ def main():
 
     print(
         f"🔊 [AUDIO OUT] Device: {out_dev_name} | PGA={core.gain_pga:.0f}x | Notch={args.mains_hz:.0f}Hz\n"
-        f"🎛️ [DUAL-GRADIENT PSYTRANCE] SimWM<->Brain={args.eeg_mix*100:.0f}% | Stoch={args.stochastic:.2f}\n"
-        f"   Launch `python3 neuro_wm_visualizer.py` for GUI Sliders + Live Hardware PGA/MUX + 16-CH EEG/WM Quality Debugger!",
+        f"🌀 [PURE-PHASE FEIGENBAUM 4.6692] SimWM<->Brain={args.eeg_mix*100:.0f}% | Stoch={args.stochastic:.2f} | Fractal Φ={args.complexity*100:.0f}%\n"
+        f"   Hotkeys: [z/x] Sim<->Brain | [c/v] Fractal 4.669 Φ | [[/]] Mix | [,/] Stoch | [0/5/9] Presets | [d] 16-ch uV",
         flush=True,
     )
 
@@ -428,6 +432,10 @@ def main():
             elif ch in ("x", "X"):
                 shared["mastery"] = min(1.0, shared["mastery"] + 0.05)
                 shared["mix"], shared["stoch"] = pedal.set_mastery_slider(shared["mastery"])
+            elif ch in ("c", "C"):
+                shared["comp"] = pedal.set_complexity(shared["comp"] - 0.05)
+            elif ch in ("v", "V"):
+                shared["comp"] = pedal.set_complexity(shared["comp"] + 0.05)
             elif ch in ("[", "-"):
                 shared["mix"] = pedal.set_eeg_mix(shared["mix"] - 0.05); shared["mastery"] = shared["mix"]
             elif ch in ("]", "+", "="):
@@ -439,7 +447,7 @@ def main():
             elif ch == "0":
                 shared["mastery"] = 0.0; shared["mix"], shared["stoch"] = pedal.set_mastery_slider(0.0)
             elif ch == "5":
-                shared["mastery"] = 0.5; shared["mix"] = pedal.set_eeg_mix(0.5); shared["stoch"] = pedal.set_stochastic(0.3)
+                shared["mastery"] = 0.5; shared["mix"] = pedal.set_eeg_mix(0.5); shared["stoch"] = pedal.set_stochastic(0.25)
             elif ch == "9":
                 shared["mastery"] = 1.0; shared["mix"], shared["stoch"] = pedal.set_mastery_slider(1.0)
             elif ch in ("d", "D"):
@@ -463,8 +471,8 @@ def main():
             "WAIT_EEG(0SPS!)" if args.eeg_source != "sim" else "SIM_EEG"
         )
         print(
-            f"[{src_tag}] Sim<->Brain={s[38]*100:3.0f}% Stoch={s[40]:.2f} | "
-            f"EEG: Δ={s[2]:.2f}Hz(R={s[0]:.2f}) θ={s[3]:.2f}Hz(R={s[1]:.2f}) | "
+            f"[{src_tag}] Sim<->Brain={s[38]*100:3.0f}% Stoch={s[40]:.2f} Φ={s[62]*100:3.0f}% | "
+            f"EEG: Δ={s[2]:.2f}Hz(R={s[0]:.2f}) θ={s[3]:.2f}Hz(R={s[1]:.2f}) θ/Δ={s[63]:.2f}x | "
             f"Synth={max(0.5, s[41])*60:5.1f}BPM Fc={s[57]:4.0f}Hz Note={s[59]:4.0f}Hz(acc={s[60]:.2f}) | GPU={shared['gpu_us']:3.0f}us\n"
             f"   [HW/WM] RMS={s[43]:5.1f}->{s[5]:5.1f}uV 50Hz={s[42]*100:2.0f}% Sat={int(s[23])}/16 | "
             f"1/f={s[10]:.2f} LGA={s[14]:3.0f}° FitR={s[16]:.2f} WM_SNR={s[56]:4.1f} D_eff={s[39]:4.1f} REG={r1}",

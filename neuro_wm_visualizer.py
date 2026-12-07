@@ -803,6 +803,12 @@ class VisualizerWindow(QMainWindow):
         dock_v.addLayout(r1)
 
         r2 = QHBoxLayout()
+        self.lbl_comp = QLabel("🌀 Fractal 4.669 Φ: 35%")
+        self.lbl_comp.setStyleSheet("color:#f5b041; font-weight:bold;")
+        self.sld_comp = QSlider(Qt.Orientation.Horizontal); self.sld_comp.setRange(0, 100); self.sld_comp.setValue(35)
+        self.sld_comp.valueChanged.connect(self._on_mix_or_stoch_changed)
+        r2.addWidget(self.lbl_comp); r2.addWidget(self.sld_comp, 1)
+
         self.lbl_mast = QLabel("🧠 Sim↔Brain: 0%")
         self.lbl_mast.setStyleSheet("color:#2ee6a6; font-weight:bold;")
         self.sld_mast = QSlider(Qt.Orientation.Horizontal); self.sld_mast.setRange(0, 100); self.sld_mast.setValue(0)
@@ -822,7 +828,7 @@ class VisualizerWindow(QMainWindow):
         self.lbl_wet = QLabel("Wet: 0.78")
         self.sld_wet = QSlider(Qt.Orientation.Horizontal); self.sld_wet.setRange(0, 100); self.sld_wet.setValue(78)
         self.sld_wet.valueChanged.connect(self._on_mix_or_stoch_changed)
-        r2.addWidget(self.lbl_wet); r2.addWidget(self.sld_wet, 1)
+        r2.addWidget(self.lbl_wet); r2.addWidget(self.lbl_wet, 1)
         dock_v.addLayout(r2)
 
         vbox.addWidget(self.ctrl_dock)
@@ -871,6 +877,7 @@ class VisualizerWindow(QMainWindow):
             self.bus.meta_64[58].fill_(self.sld_mix.value() / 100.0)
             self.bus.meta_64[59].fill_(self.sld_stoch.value() / 100.0)
             self.bus.meta_64[60].fill_(self.sld_wet.value() / 100.0)
+            self.bus.meta_64[63].fill_(self.sld_comp.value() / 100.0)
             self.bus.meta_64[57].fill_(1.0)
 
     def apply_dual(self, mix: float, stoch: float, sync_mast: bool):
@@ -894,7 +901,8 @@ class VisualizerWindow(QMainWindow):
     def _on_mix_or_stoch_changed(self, _val: int):
         if self._syncing_sliders:
             return
-        mi, si, wi = self.sld_mix.value(), self.sld_stoch.value(), self.sld_wet.value()
+        ci, mi, si, wi = self.sld_comp.value(), self.sld_mix.value(), self.sld_stoch.value(), self.sld_wet.value()
+        self.lbl_comp.setText(f"🌀 Fractal 4.669 Φ: {ci}%")
         self.lbl_mix.setText(f"Prior↔Brain: {mi}%")
         self.lbl_stoch.setText(f"Stoch: {si/100.0:.2f}")
         self.lbl_wet.setText(f"Wet: {wi/100.0:.2f}")
