@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-🧠 NeuroCanvas: Zero-Loss Real-Time Multi-Device BLE-to-LSL Bridge + Verified SPI Reader
-===================================================================================
-- Reads ACTUAL ADS131M08 registers (0x03, 0x04, 0x05, 0x08, 0x09) from silicon on
-  connect and after every write — NEVER trusts assumed defaults!
-- Publishes verified chip state to /dev/shm/freeeeg_hw_state.json for GUI & GPU host.
-- Zero signal modification: raw 24-bit signed integers pushed to LSL untouched.
-===================================================================================
+Zero-Loss Real-Time Multi-Device BLE-to-LSL Bridge + Verified ADS131M08 SPI Reader
+- Reads ACTUAL silicon registers (0x03, 0x04, 0x05, 0x08, 0x09) BEFORE creating LSL StreamOutlet.
+- Recreates LSL StreamOutlet automatically if live UDP command changes SPS (250 <-> 500 Hz).
+- Publishes verified chip state to /dev/shm/freeeeg_hw_state.json (chmod 0600).
+- Zero signal alteration: unaltered 24-bit signed ADC ints pushed to LSL.
 """
 
+from __future__ import annotations
 import os
 import sys
 import gc
@@ -45,7 +44,6 @@ PACKET_SIZE = 51
 GAIN_LEVELS = [1, 2, 4, 8, 16, 32, 64, 128]
 GAIN_TO_CODE = {1: 0, 2: 1, 4: 2, 8: 3, 16: 4, 32: 5, 64: 6, 128: 7}
 CODE_TO_GAIN = {0: 1, 1: 2, 2: 4, 3: 8, 4: 16, 5: 32, 6: 64, 7: 128}
-
 SPS_TO_OSR_MAP = {32000: 0, 16000: 1, 8000: 2, 4000: 3, 2000: 4, 1000: 5, 500: 6, 250: 7}
 OSR_TO_SPS_MAP = {v: k for k, v in SPS_TO_OSR_MAP.items()}
 
@@ -58,12 +56,13 @@ def publish_verified_hw_state(gain: int, sps: int, mux: int, dc: int, verified: 
                 "gain": int(gain), "sps": int(sps), "mux": int(mux), "dc": int(dc),
                 "verified": bool(verified), "ts": time.time(),
             }, f)
+        os.chmod(tmp, 0o600)
         os.replace(tmp, HW_STATE_FILE)
     except Exception:
         pass
 
 
-def lsl_pusher_worker(packet_queue, outlet, state_dict, dev_index, stop_event, logger):
+def lsl_pusher_worker(packet_queue, outlet_box, state_dict, stop_event, logger):
     last_lsl_time = 0.0
     last_counter = -1
     total_lost = 0
@@ -76,7 +75,8 @@ def lsl_pusher_worker(packet_queue, outlet, state_dict, dev_index, stop_event, l
 
     gc.disable()
     while not stop_event.is_set():
-        if not packet_queue:
+        outlet = outlet_box[0]
+        if not packet_queue or outlet is None:
             time.sleep(0.0002)
             continue
 
@@ -107,7 +107,9 @@ def lsl_pusher_worker(packet_queue, outlet, state_dict, dev_index, stop_event, l
                 sample_time = last_lsl_time + sample_dt
             last_lsl_time = sample_time
 
-            outlet.push_sample(channels_buf, timestamp=sample_time)
+            cur_outlet = outlet_box[0]
+            if cur_outlet is not None:
+                cur_outlet.push_sample(channels_buf, timestamp=sample_time)
 
             if last_counter != -1:
                 expected = (last_counter + 1) % 256
@@ -150,23 +152,31 @@ def device_worker_process(dev_index: int, mac_address: str, target_gain: int | N
     logger = logging.getLogger(f"Dev{dev_index}")
 
     stream_name = f'FreeEEG_Dev{dev_index}'
-    info = StreamInfo(
-        name=stream_name, type='EEG', channel_count=CHANNELS_PER_NODE,
-        nominal_srate=float(target_sps or 250), channel_format='int32', source_id=f'uid_freeeeg_{clean_mac}'
-    )
-    outlet = StreamOutlet(info)
+    outlet_box = [None]
+    outlet_sps = [0]
+
+    def ensure_lsl_outlet(verified_sps: int):
+        if outlet_box[0] is not None and outlet_sps[0] == verified_sps:
+            return
+        info = StreamInfo(
+            name=stream_name, type='EEG', channel_count=CHANNELS_PER_NODE,
+            nominal_srate=float(verified_sps), channel_format='int32',
+            source_id=f'uid_freeeeg_{clean_mac}',
+        )
+        outlet_box[0] = StreamOutlet(info)
+        outlet_sps[0] = verified_sps
+        logger.info(f"📡 [LSL OUTLET] Published '{stream_name}' @ verified {verified_sps} Hz")
 
     packet_queue = deque(maxlen=4000)
     stop_event = threading.Event()
     cmd_event = asyncio.Event()
     last_cmd_response = (0, 0)
-
     state_dict = {"gains": [1] * CHANNELS_PER_NODE, "sps": 250, "mux": 0, "dc": 0}
 
     pusher_thread = threading.Thread(
         target=lsl_pusher_worker,
-        args=(packet_queue, outlet, state_dict, dev_index, stop_event, logger),
-        daemon=True
+        args=(packet_queue, outlet_box, state_dict, stop_event, logger),
+        daemon=True,
     )
     pusher_thread.start()
 
@@ -233,6 +243,7 @@ def device_worker_process(dev_index: int, mac_address: str, target_gain: int | N
         state_dict["dc"] = dc_code
         state_dict["mux"] = mux_code
 
+        ensure_lsl_outlet(actual_sps)
         ok = (g1_code == g2_code)
         if dev_index == 0:
             publish_verified_hw_state(actual_gain, actual_sps, mux_code, dc_code, ok)
@@ -255,22 +266,22 @@ def device_worker_process(dev_index: int, mac_address: str, target_gain: int | N
             if not await write_and_verify_register(client, f"MUX{ch_i}", 0x09 + ch_i * 5, mux_val, mask=0x0003):
                 ok_mux = False
 
-        # Re-read actual silicon registers so state_dict reflects ONLY confirmed hardware truth!
         await read_actual_chip_state(client)
-        if not (ok1 and ok2 and ok3 and ok4 and ok_mux):
-            if dev_index == 0:
-                publish_verified_hw_state(state_dict["gains"][0], state_dict["sps"], state_dict["mux"], state_dict["dc"], False)
+        if not (ok1 and ok2 and ok3 and ok4 and ok_mux) and dev_index == 0:
+            publish_verified_hw_state(state_dict["gains"][0], state_dict["sps"], state_dict["mux"], state_dict["dc"], False)
 
     async def live_cmd_worker(client):
         while client.is_connected:
             try:
                 while not hw_cmd_mp_queue.empty():
                     cmd = hw_cmd_mp_queue.get_nowait()
-                    g = int(cmd.get("gain", state_dict["gains"][0]))
-                    s = int(cmd.get("sps", state_dict["sps"]))
-                    m = int(cmd.get("mux", state_dict["mux"]))
-                    d = int(cmd.get("dc", state_dict["dc"]))
-                    await apply_requested_hw_config(client, g, s, m, d)
+                    await apply_requested_hw_config(
+                        client,
+                        int(cmd.get("gain", state_dict["gains"][0])),
+                        int(cmd.get("sps", state_dict["sps"])),
+                        int(cmd.get("mux", state_dict["mux"])),
+                        int(cmd.get("dc", state_dict["dc"])),
+                    )
             except Exception:
                 pass
             await asyncio.sleep(0.08)
@@ -284,7 +295,6 @@ def device_worker_process(dev_index: int, mac_address: str, target_gain: int | N
                 await client.start_notify(CMD_CHAR_UUID, cmd_handler)
                 await asyncio.sleep(0.20)
 
-                # First read actual registers from chip; if CLI requested explicit overrides, apply & verify them
                 await read_actual_chip_state(client)
                 if target_gain is not None or target_sps is not None or target_dc is not None:
                     await apply_requested_hw_config(
@@ -365,7 +375,7 @@ async def scan_and_launch(target_gain: int | None, target_sps: int | None, targe
         p = mp.Process(
             target=device_worker_process,
             args=(dev_idx, mac, target_gain, target_sps, target_dc, cmd_q, ready_event),
-            daemon=True
+            daemon=True,
         )
         p.start()
         processes.append(p)
@@ -383,15 +393,16 @@ async def scan_and_launch(target_gain: int | None, target_sps: int | None, targe
         while True:
             await asyncio.sleep(1.0)
     except KeyboardInterrupt:
-        for p in processes: p.terminate()
+        for p in processes:
+            p.terminate()
 
 
 if __name__ == '__main__':
     mp.set_start_method('spawn', force=True)
     parser = argparse.ArgumentParser(description="Multi-Device Real-Time BLE to LSL Bridge for FreeEEG16")
-    parser.add_argument('--gain', type=int, default=None, choices=GAIN_LEVELS, help="Optional initial PGA gain override (if omitted, reads current chip state)")
-    parser.add_argument('--sps', type=int, default=None, choices=list(SPS_TO_OSR_MAP.keys()), help="Optional initial SPS override (if omitted, reads current chip state)")
-    parser.add_argument('--dc', type=int, default=None, choices=range(16), help="Optional initial DC Block override (if omitted, reads current chip state)")
+    parser.add_argument('--gain', type=int, default=None, choices=GAIN_LEVELS)
+    parser.add_argument('--sps', type=int, default=None, choices=list(SPS_TO_OSR_MAP.keys()))
+    parser.add_argument('--dc', type=int, default=None, choices=range(16))
     parser.add_argument('--macs', nargs='+', default=None)
     args = parser.parse_args()
 

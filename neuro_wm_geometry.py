@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Physical 26-mm FreeEEG16-alpha2 geometry, Hodge O(120) basis, RDM bank, Notch & spherical blending."""
+"""Physical 26-mm FreeEEG16-alpha2 geometry, Hodge O(120) basis, RDM bank, Notch & per-slot SLERP."""
 
 from __future__ import annotations
 import math
@@ -25,11 +25,12 @@ GND_16_X, GND_16_Y = -5.49, 0.0
 REF_RING_IDX = (0, 1, 14, 15)
 GND_RING_IDX = (6, 7, 8, 9)
 
-NUM_BANDS = 6
+NUM_BANDS = 7            # 0:Delta, 1:Theta, 2:Alpha/Beta, 3:SlowG, 4:FastG, 5:Ripple90, 6:HighG 105-180Hz (500 SPS)
 BINS_PER_GROUP = 8
-NUM_CONTENT_FREQS = NUM_BANDS * BINS_PER_GROUP  # 48
+NUM_CONTENT_FREQS = NUM_BANDS * BINS_PER_GROUP  # 56
 G_DELTA_SLOTS = 4
-L_THETA_SLOTS = 8
+L_THETA_SLOTS = 16       # 16 phase slots per Theta (covers 90/6 = 15 cycles without bottleneck!)
+NUM_SLOTS = G_DELTA_SLOTS * L_THETA_SLOTS       # 64
 
 
 def quantize_q15(x: torch.Tensor) -> torch.Tensor:
@@ -37,24 +38,19 @@ def quantize_q15(x: torch.Tensor) -> torch.Tensor:
 
 
 def build_notch_biquad_coeffs(f0_hz: float, fs: float, q: float = 12.0) -> tuple[float, float, float, float, float]:
-    """Causal 2nd-order IIR notch filter (exact -inf dB null at f0_hz, unity DC gain)."""
     if f0_hz <= 0.0 or f0_hz >= 0.48 * fs:
         return 1.0, 0.0, 0.0, 0.0, 0.0
     w0 = 2.0 * math.pi * f0_hz / fs
     cw = math.cos(w0)
     alpha = math.sin(w0) / (2.0 * q)
     inv_a0 = 1.0 / (1.0 + alpha)
-    b0 = inv_a0
-    b1 = -2.0 * cw * inv_a0
-    b2 = inv_a0
-    a1 = -2.0 * cw * inv_a0
-    a2 = (1.0 - alpha) * inv_a0
-    return b0, b1, b2, a1, a2
+    return inv_a0, -2.0 * cw * inv_a0, inv_a0, -2.0 * cw * inv_a0, (1.0 - alpha) * inv_a0
 
 
 def build_resonator_coeffs(freqs: torch.Tensor, bws: torch.Tensor, fs: float, q15: bool):
-    omega = 2.0 * math.pi * freqs / fs
-    r_pole = torch.exp(-math.pi * bws / fs).clamp(0.50, 0.9993)
+    f_safe = freqs.clamp(max=0.44 * fs)
+    omega = 2.0 * math.pi * f_safe / fs
+    r_pole = torch.exp(-math.pi * bws / fs).clamp(0.45, 0.9993)
     c_rot = (r_pole * torch.cos(omega)).unsqueeze(-1)
     s_rot = (r_pole * torch.sin(omega)).unsqueeze(-1)
     g_in = (1.0 - r_pole).unsqueeze(-1)
@@ -69,11 +65,9 @@ def build_fan2024_toroidal_rdm_bank(i_idx: torch.Tensor, j_idx: torch.Tensor):
     g_ang = (2.0 * math.pi / 4.0) * (idx16 // 4)
     l_ang = (2.0 * math.pi / 4.0) * (idx16 % 4)
     c_ang = (2.0 * math.pi / 16.0) * idx16
-
     eg_x, eg_y = torch.cos(g_ang), torch.sin(g_ang)
     el_x, el_y = torch.cos(l_ang), torch.sin(l_ang)
     ec_x, ec_y = torch.cos(c_ang), torch.sin(c_ang)
-
     deg_x, deg_y = eg_x[j_idx] - eg_x[i_idx], eg_y[j_idx] - eg_y[i_idx]
     del_x, del_y = el_x[j_idx] - el_x[i_idx], el_y[j_idx] - el_y[i_idx]
     dec_x, dec_y = ec_x[j_idx] - ec_x[i_idx], ec_y[j_idx] - ec_y[i_idx]
@@ -108,12 +102,10 @@ def build_fan2024_toroidal_rdm_bank(i_idx: torch.Tensor, j_idx: torch.Tensor):
 
 
 def build_hodge_26mm_basis() -> tuple[torch.Tensor, torch.Tensor]:
-    """Exact Discrete Hodge Decomposition O(120): rows 0..14 Gradient, rows 15..119 Curl."""
     M = NUM_PAIRS
     cx = torch.tensor(FREEEEG16_COORDS_X, dtype=torch.float64)
     cy = torch.tensor(FREEEEG16_COORDS_Y, dtype=torch.float64)
     i_idx, j_idx = torch.triu_indices(16, 16, offset=1)
-
     dx, dy = cx[j_idx] - cx[i_idx], cy[j_idx] - cy[i_idx]
     ux_120 = (dx / torch.sqrt(dx * dx + dy * dy + 1e-12)).to(torch.float32)
 
@@ -149,16 +141,8 @@ def build_1pole_lpf_matrix(cutoff_hz: float, fs: float, N: int) -> tuple[torch.T
 
 
 def sblend_norm_preserving(v_emu: torch.Tensor, v_eeg: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
-    """
-    True equal-authority spherical interpolation on S^(D-1) (CUDAGraph safe):
-    Normalizes BOTH v_emu and v_eeg to unit vectors BEFORE blending directions,
-    so real EEG never gets drowned out by norm mismatch and keeps 100% steering
-    authority at the exact target energy of v_emu!
-    """
+    """Per-slot equal-authority SLERP on S^(D-1) (100% CUDAGraph-safe & Web-parity)."""
     n_emu = torch.sqrt((v_emu * v_emu).sum(dim=-1, keepdim=True) + 1e-8)
     n_eeg = torch.sqrt((v_eeg * v_eeg).sum(dim=-1, keepdim=True) + 1e-8)
-    u_emu = v_emu / n_emu
-    u_eeg = v_eeg / n_eeg
-    u_lin = (1.0 - a) * u_emu + a * u_eeg
-    u_out = u_lin * torch.rsqrt((u_lin * u_lin).sum(dim=-1, keepdim=True) + 1e-8)
-    return u_out * n_emu
+    u_lin = (1.0 - a) * (v_emu / n_emu) + a * (v_eeg / n_eeg)
+    return u_lin * torch.rsqrt((u_lin * u_lin).sum(dim=-1, keepdim=True) + 1e-8) * n_emu
